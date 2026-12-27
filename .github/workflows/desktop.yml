@@ -23,7 +23,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-14
+          - os: macos-15
             label: macos-arm64
             artifact: workforce-desktop-mac-arm64
             files: desktop/dist/*.dmg

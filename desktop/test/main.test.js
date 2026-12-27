@@ -65,14 +65,14 @@ test("child environments are allowlisted and fully isolated from the real home",
   const oc = openclawEnv({ runtime, state, gatewayPort: 38789, gatewayToken: "t".repeat(64), platform: "darwin", parentEnv });
   assert.equal(oc.HOME, state.openclawHome);
   assert.equal(oc.OPENCLAW_HOME, state.openclawHome);
-  assert.equal(oc.OPENCLAW_STATE_DIR, "/u/Workforce/openclaw/state");
-  assert.equal(oc.OPENCLAW_CONFIG_PATH, "/u/Workforce/openclaw/state/openclaw.json");
-  assert.equal(oc.OPENCLAW_WORKSPACE_DIR, "/u/Workforce/openclaw/state/workspace");
+  assert.equal(oc.OPENCLAW_STATE_DIR, path.join("/u/Workforce", "openclaw", "state"));
+  assert.equal(oc.OPENCLAW_CONFIG_PATH, path.join("/u/Workforce", "openclaw", "state", "openclaw.json"));
+  assert.equal(oc.OPENCLAW_WORKSPACE_DIR, path.join("/u/Workforce", "openclaw", "state", "workspace"));
   assert.equal(oc.OPENCLAW_GATEWAY_PORT, "38789");
   assert.equal(oc.OPENCLAW_DISABLE_BONJOUR, "1");
   assert.equal(oc.LANG, "en_US.UTF-8");
   for (const k of ["OPENAI_API_KEY", "NODE_OPTIONS", "ELECTRON_RUN_AS_NODE"]) assert.equal(oc[k], undefined, k);
-  assert.ok(oc.PATH.startsWith("/Apps/Workforce.app/Contents/Resources/runtime/node/bin:"));
+  assert.ok(oc.PATH.startsWith(`${runtime.nodeBinDir}:`));
   assert.ok(!oc.PATH.includes("/opt/evil"));
   for (const v of Object.values(oc)) assert.ok(!String(v).includes(".openclaw"), v);
 
@@ -80,7 +80,7 @@ test("child environments are allowlisted and fully isolated from the real home",
   assert.equal(wf.HOSTNAME, "127.0.0.1");
   assert.equal(wf.PORT, "31000");
   assert.equal(wf.OPENCLAW_GATEWAY_URL, "ws://127.0.0.1:38789");
-  assert.equal(wf.WORKFORCE_DATA_DIR, "/u/Workforce/app");
+  assert.equal(wf.WORKFORCE_DATA_DIR, path.join("/u/Workforce", "app"));
   assert.equal(wf.WORKFORCE_ALLOWED_HOSTS, "127.0.0.1:31000,localhost:31000");
   assert.equal(wf.NODE_ENV, "production");
   assert.equal(wf.OPENAI_API_KEY, undefined);
