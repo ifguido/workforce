@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 
 export const REPO = "https://github.com/ifguido/workforce";
 export const RELEASES = `${REPO}/releases/latest`;
-export const SITE = "https://workforce-ai.vercel.app";
 
 export function Logo({ size = 22 }: { size?: number }) {
   return (

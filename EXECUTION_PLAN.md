@@ -32,33 +32,33 @@ Status: `todo` / `doing` / `done` (verified) / `blocked`.
 
 | ID | Item | Acceptance | Status |
 | --- | --- | --- | --- |
-| P0.1 | Company model: role catalog (15+ roles), templates (SaaS, startup, agency, digital business, blank), schema, validation | Unit tests: templates validate; cycles, duplicates and caps are rejected; export/import round-trips | todo |
-| P0.2 | DB: company, departments, employee profile fields, goals, tasks, proposals, decisions, deliverables, usage | Migration applies to the existing DB without data loss | todo |
-| P0.3 | Company service + API: profile, org draft, preview diff, apply (provision), export/import | Applying a 5+ employee SaaS org creates real agents with reporting and delegation lists in the runtime | todo |
-| P0.4 | Managed instructions with company context, role, KPIs, manager/reports, collaborators, work protocol | Runtime `AGENTS.md` contains the block | todo |
-| P0.5 | Work engine: goal, Chief of Staff plan, tasks, dispatch, deliverables, review; proposals, triage, founder decision, tasks, validation | Live: goal yields at least 2 tasks on 2 employees; deliverables stored with runId; restart-safe | todo |
-| P0.6 | Pause/cancel: goal pause/resume, task cancel (`chat.abort`), job pause | Live abort recorded | todo |
-| P0.7 | Org chart builder UI (shared): add/remove/reparent, departments, responsibilities, KPIs, tools, collaboration view | e2e: build 5+ org, apply | todo |
+| P0.1 | Company model: role catalog (15+ roles), templates (SaaS, startup, agency, digital business, blank), schema, validation | Unit tests: templates validate; cycles, duplicates and caps are rejected; export/import round-trips | done — 17 roles, 5 templates; `tests/unit/company.test.ts`, `ops.test.ts` |
+| P0.2 | DB: company, departments, employee profile fields, goals, tasks, proposals, decisions, deliverables, usage | Migration applies to the existing DB without data loss | done — migration 0001 applied to existing DBs (dev, Docker, desktop) |
+| P0.3 | Company service + API: profile, org draft, preview diff, apply (provision), export/import | Applying a 5+ employee SaaS org creates real agents with reporting and delegation lists in the runtime | done — SaaS org (11) applied live: agents, reporting, delegation lists |
+| P0.4 | Managed instructions with company context, role, KPIs, manager/reports, collaborators, work protocol | Runtime `AGENTS.md` contains the block | done — managed `AGENTS.md` v3 with company, role, KPIs, colleagues, protocol |
+| P0.5 | Work engine: goal, Chief of Staff plan, tasks, dispatch, deliverables, review; proposals, triage, founder decision, tasks, validation | Live: goal yields at least 2 tasks on 2 employees; deliverables stored with runId; restart-safe | done — live: plan → 5 tasks on 4 people → deliverables with runId → review; proposals loop closed |
+| P0.6 | Pause/cancel: goal pause/resume, task cancel (`chat.abort`), job pause | Live abort recorded | done (cancel live with `chat.abort`; pause by code, not run live) |
+| P0.7 | Org chart builder UI (shared): add/remove/reparent, departments, responsibilities, KPIs, tools, collaboration view | e2e: build 5+ org, apply | done — shared builder; e2e builds and applies an 11-person org |
 
 ### P1: product experience
 
 | ID | Item | Acceptance | Status |
 | --- | --- | --- | --- |
-| P1.1 | Grok-like app shell + chat + home composer (talk to employee, department, Chief of Staff, whole company) | Screens, e2e | todo |
-| P1.2 | Dashboard: working/blocked, tasks, goals, approvals, decisions, deliverables, costs per employee and department, KPIs with "no data — needs X" | No invented numbers; costs match `sessions.usage` | todo |
-| P1.3 | Onboarding: company profile, then template or import, then org, then provider check, then apply | e2e from a clean app DB | todo |
-| P1.4 | Public site: landing, builder, download/install, export file | Deployed to Vercel; builder exports a valid file; the app imports it | todo |
-| P1.5 | In-app provider setup via `models.auth.setApiKey` | Settings shows the provider; the key is never returned | todo |
+| P1.1 | Grok-like app shell + chat + home composer (talk to employee, department, Chief of Staff, whole company) | Screens, e2e | done — screens reviewed at 390/1440 px |
+| P1.2 | Dashboard: working/blocked, tasks, goals, approvals, decisions, deliverables, costs per employee and department, KPIs with "no data — needs X" | No invented numbers; costs match `sessions.usage` | done — totals only for company employees; KPIs without a source say what is missing |
+| P1.3 | Onboarding: company profile, then template or import, then org, then provider check, then apply | e2e from a clean app DB | done — `dod-clean-install.spec.ts` passes from a clean app DB |
+| P1.4 | Public site: landing, builder, download/install, export file | Deployed to Vercel; builder exports a valid file; the app imports it | done — https://workforce-ai-brown.vercel.app; builder file imported by the app |
+| P1.5 | In-app provider setup via `models.auth.setApiKey` | Settings shows the provider; the key is never returned | done — `models.authSetApiKey`; key never returned; key check outcome shown |
 
 ### P2: distribution and extensions
 
 | ID | Item | Acceptance | Status |
 | --- | --- | --- | --- |
-| P2.1 | Desktop: Electron + native runtime, macOS arm64 dmg | dmg installs and launches; Gateway and app start; auto-pairing; UI loads | todo |
-| P2.2 | CI: GitHub Actions builds mac/win installers on tag | Workflow file valid; Windows not tested locally | todo |
-| P2.3 | CLI installer (`curl … \| bash`), Docker path | Runs on this machine into a temp dir | todo |
-| P2.4 | Channels: Telegram/Slack config UI through OpenClaw channels | Config validates; marked not verified end-to-end | todo |
-| P2.5 | Backups: export company + SQLite snapshot | Restore test | todo |
+| P2.1 | Desktop: Electron + native runtime, macOS arm64 dmg | dmg installs and launches; Gateway and app start; auto-pairing; UI loads | done — dmg 0.2.0, smoke 31/31, clean-install e2e to the AI step |
+| P2.2 | CI: GitHub Actions builds mac/win installers on tag | Workflow file valid; Windows not tested locally | done — workflow on tags; Windows never run |
+| P2.3 | CLI installer (`curl … \| bash`), Docker path | Runs on this machine into a temp dir | partial — `install.sh` written; not run here (would reuse the running compose project) |
+| P2.4 | Channels: Telegram/Slack config UI through OpenClaw channels | Config validates; marked not verified end-to-end | todo — needs bot tokens; not wired |
+| P2.5 | Backups: export company + SQLite snapshot | Restore test | partial — company file export/import only |
 
 ## Test strategy
 
@@ -72,3 +72,4 @@ Status: `todo` / `doing` / `done` (verified) / `blocked`.
 ## Log
 
 - 2026-12-27 03:20: initial commit of T0. Plan written. Verified primitives: `agent.wait`, `sessions.usage` (tokens and cost), `audit.list`, `chat.inject`, `models.auth.setApiKey`, `sessions.create {key}`.
+- 2026-12-27 06:00: 0.2.0 released. Repo public, website live, dmg built and smoke-tested. See `RELEASE_REPORT.md`.

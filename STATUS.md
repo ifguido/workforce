@@ -1,7 +1,7 @@
 # Implementation status
 
-Date: 2026-12-27
-Commit: none yet. The repo is initialized but nothing is committed; no commit was requested.
+Date: 2026-12-27. Version 0.2.0. **For the 0.2.0 product (company builder, work engine, website, desktop app)
+see `RELEASE_REPORT.md`.** This file records the T0 runtime acceptance (A0–A13, S0–S10), which still holds.
 Gateway image + digest: `ghcr.io/openclaw/openclaw:2026.12.21@sha256:38464f4e1e145342bb937df81968ef6883ecd02e8db7acb71a1cbf0c00a4d791` (verified on linux/arm64)
 Gateway version / protocol version: OpenClaw 2026.12.21 (commit 65b513a) / wire protocol 4
 Client and schema versions: `@openclaw/gateway-client` 2026.12.21 and `@openclaw/gateway-protocol` 2026.12.21. Outgoing params are validated with the package's AJV validators.
@@ -36,12 +36,11 @@ Scope delivered: the 120-minute milestone in MASTER_PLAN §12 (A0–A8, A13; S0�
   - No generic RPC endpoint; the adapter allows a closed set of 22 typed methods.
   - Chat messages starting with `/` are rejected (422).
 - [x] **Docker.** Two services on a private bridge network. Only the UI is published, on `127.0.0.1:3000`. The app runs as uid 10001, with state only in `/data`. No docker.sock is mounted.
-- [x] **Checks.** `pnpm typecheck`, `pnpm lint`, `pnpm test` (18 unit tests), `pnpm build` and `docker compose config --quiet` all pass. 11 Playwright specs run against the real stack.
+- [x] **Checks (T0).** `pnpm typecheck`, `pnpm lint`, `pnpm test` (18 unit tests at T0; 40 in 0.2.0), `pnpm build` and `docker compose config --quiet` all pass. 11 Playwright specs ran against the real stack at T0.
 
 ## Blocked / not implemented
 
-- **Build my company** (A9): not in the 120-minute scope; there is no `/api/company/*` endpoint.
-  - Next step: a structured proposal → preview → apply flow that reuses `createEmployee`/`provision`.
+- **Build my company** (A9): done in 0.2.0. Org builder, preview and apply, export and import; see `RELEASE_REPORT.md`.
 - **Backup/restore** (A10), **update/rollback** (A11), **checkout** (A12): not in scope.
   - The SQLite metadata was moved from the dev install into the Docker volume. That shows the data is portable, but it is not a tested restore procedure.
 - **SSE `/api/events`**: replaced by real polling, which the plan allows. Streaming partial output is not shown.
