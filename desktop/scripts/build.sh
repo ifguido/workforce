@@ -10,6 +10,9 @@
 # Requires: Node 24.24.0 (nvm use 24.24.0), pnpm 10 with the root deps installed
 # (`pnpm install --frozen-lockfile` at the repo root), and `npm ci` in desktop/.
 set -euo pipefail
+# electron-builder copies the openclaw dependency tree (tens of thousands of files)
+# with many files open at once; CI macOS runners default to 256 and fail with EMFILE.
+ulimit -n 65536 2>/dev/null || ulimit -n 10240 2>/dev/null || true
 cd "$(dirname "$0")/.."
 desktop_dir="$(pwd)"
 repo_root="$(cd .. && pwd)"
