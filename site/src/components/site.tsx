@@ -3,6 +3,10 @@ import type { ReactNode } from "react";
 
 export const REPO = "https://github.com/ifguido/workforce";
 export const RELEASES = `${REPO}/releases/latest`;
+/** Keep in step with desktop/package.json "version"; file names come from desktop/electron-builder.yml. */
+export const VERSION = "0.2.0";
+export const MAC_DMG = `${REPO}/releases/download/v${VERSION}/Workforce-${VERSION}-mac-arm64.dmg`;
+export const WIN_EXE = `${REPO}/releases/download/v${VERSION}/Workforce-Setup-${VERSION}-win-x64.exe`;
 
 export function Logo({ size = 22 }: { size?: number }) {
   return (

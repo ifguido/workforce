@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { Footer, Header, REPO, RELEASES } from "@/components/site";
+import { Footer, Header, MAC_DMG, REPO, RELEASES, VERSION, WIN_EXE } from "@/components/site";
 import { CopyCommand } from "./copy";
 
 export const metadata: Metadata = { title: "Download · Workforce", description: "Install Workforce on your Mac, or with one command on any machine with Docker." };
@@ -17,7 +17,8 @@ export default function DownloadPage() {
           <section className="rounded-3xl border border-line bg-surface p-6">
             <h2 className="text-xl font-semibold">Mac app</h2>
             <p className="mt-1 text-sm text-muted">Apple Silicon (M1 or newer), macOS 13+. One download, nothing else to install.</p>
-            <a href={RELEASES} className="mt-5 inline-flex h-11 items-center rounded-full bg-fg px-5 font-medium text-bg hover:opacity-90" target="_blank" rel="noopener noreferrer">Download for Mac (.dmg)</a>
+            <a href={MAC_DMG} className="mt-5 inline-flex h-11 items-center rounded-full bg-fg px-5 font-medium text-bg hover:opacity-90">Download for Mac (.dmg, 330 MB)</a>
+            <p className="mt-2 text-xs text-faint">Version {VERSION} · <a href={RELEASES} className="underline hover:text-fg" target="_blank" rel="noopener noreferrer">release notes</a></p>
             <details className="mt-5 text-sm text-muted">
               <summary className="cursor-pointer text-fg">First launch on macOS</summary>
               <p className="mt-2">The app is not notarized by Apple yet, so macOS blocks the first launch. Open it once, then go to <b className="text-fg">System Settings → Privacy &amp; Security</b> and choose <b className="text-fg">Open Anyway</b>. On macOS 14 you can also right-click the app and choose Open.</p>
@@ -26,7 +27,7 @@ export default function DownloadPage() {
           <section className="rounded-3xl border border-line bg-surface p-6">
             <h2 className="text-xl font-semibold">Windows <span className="ml-1 rounded-full border border-line px-2 py-0.5 align-middle text-xs font-normal text-muted">preview</span></h2>
             <p className="mt-1 text-sm text-muted">Windows 10/11, x64. The installer is built automatically but has not been tested on a real Windows machine yet.</p>
-            <a href={RELEASES} className="mt-5 inline-flex h-11 items-center rounded-full border border-line px-5 font-medium hover:bg-raised" target="_blank" rel="noopener noreferrer">Download for Windows (.exe)</a>
+            <a href={WIN_EXE} className="mt-5 inline-flex h-11 items-center rounded-full border border-line px-5 font-medium hover:bg-raised">Download for Windows (.exe, 297 MB)</a>
             <p className="mt-5 text-sm text-muted">SmartScreen may warn that the publisher is unknown: choose <b className="text-fg">More info → Run anyway</b>.</p>
           </section>
         </div>
