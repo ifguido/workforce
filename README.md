@@ -1,5 +1,7 @@
 # Workforce
 
+[Website](https://workforce-ai-brown.vercel.app) · [Design your company](https://workforce-ai-brown.vercel.app/build/) · [Download](https://github.com/ifguido/workforce/releases)
+
 **Build your company with AI employees.** Design an org chart: a Chief of Staff, plus departments that work as
 teams. They plan, delegate, ask each other for help and report back. You are the CEO and make the decisions.
 
