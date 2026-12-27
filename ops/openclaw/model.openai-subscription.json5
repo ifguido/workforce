@@ -1,0 +1,13 @@
+// Default model for the ChatGPT/Codex subscription route (Codex OAuth, device code).
+// agentRuntime "openclaw" keeps turns on OpenClaw's embedded runtime (internal
+// Codex-auth transport) so OpenClaw tool policy and sessions_send stay authoritative,
+// instead of the native Codex app-server harness and its own tools.
+// Source: docs/providers/openai/setup.md "Route summary" (OpenClaw 2026.12.21).
+{
+  agents: {
+    defaults: {
+      model: { primary: "openai/gpt-6-astra" },
+      models: { "openai/gpt-6-astra": { agentRuntime: { id: "openclaw" } } },
+    },
+  },
+}

@@ -1,0 +1,164 @@
+"use client";
+import { useEffect, useRef, useState } from "react";
+import { apiFetch, ApiError, usePoll, uuid } from "./client-api";
+import { Avatar, Badge, Button, ErrorNote, cx, fmtTime, statusTone } from "./ui";
+import { Markdown } from "./markdown";
+import { IconArrowUp, IconStop } from "./shell/icons";
+import type { ChatMessage, Employee, ToolActivity } from "@/domain/types";
+
+type Conversation = { messages: ChatMessage[]; active: boolean; activeRunIds: string[] };
+type Pending = { requestId: string; text: string; state: "sending" | "queued" | "failed"; runId?: string; error?: ApiError; sentAt: number };
+
+const SUGGESTIONS = ["What are you working on?", "What do you need from me to do your job better?", "Brief me on your area in five bullets", "What should we measure that we can't see today?"];
+
+function ToolLine({ t, nameOf }: { t: ToolActivity; nameOf: (agentId: string) => string }) {
+  const target = typeof t.arguments?.agentId === "string" ? t.arguments.agentId : undefined;
+  const label = t.name === "sessions_send" && target ? `Asked ${nameOf(target)}` : `Used ${t.name}`;
+  return (
+    <details className="group rounded-xl border border-line bg-surface px-3 py-2 text-sm">
+      <summary className="flex cursor-pointer list-none items-center gap-2 select-none">
+        <span className="font-medium">{label}</span>
+        <Badge tone={t.resultStatus === "ok" ? "ok" : statusTone(t.resultStatus)}>{t.resultStatus ?? "no result recorded"}</Badge>
+        <span className="ml-auto font-mono text-[11px] text-faint">{t.name}</span>
+      </summary>
+      <div className="mt-2 grid gap-2 text-xs">
+        {typeof t.arguments?.message === "string" && <div><div className="text-faint">Request</div><div className="whitespace-pre-wrap">{t.arguments.message}</div></div>}
+        {t.resultText && <div><div className="text-faint">{t.resultStatus === "ok" ? "Reply" : "Runtime result"}</div><div className="whitespace-pre-wrap">{t.resultText}</div></div>}
+      </div>
+    </details>
+  );
+}
+
+function Thinking({ name }: { name: string }) {
+  return (
+    <div className="flex items-center gap-2 text-sm text-muted" role="status">
+      <span className="flex gap-1" aria-hidden>
+        {[0, 1, 2].map((i) => <span key={i} className="size-1.5 animate-pulse rounded-full bg-muted" style={{ animationDelay: `${i * 160}ms` }} />)}
+      </span>
+      {name} is working on the Gateway
+    </div>
+  );
+}
+
+export function Chat({ employee, colleagues }: { employee: Employee; colleagues: Employee[] }) {
+  const [pending, setPending] = useState<Pending[]>([]);
+  const [text, setText] = useState("");
+  const [abortErr, setAbortErr] = useState<ApiError | null>(null);
+  const fast = pending.some((p) => p.state !== "failed");
+  const { data, error, refresh } = usePoll<Conversation>(`/api/chat/${employee.id}`, fast ? 1500 : 4000);
+  const bottom = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const active = Boolean(data?.active);
+  const nameOf = (agentId: string) => colleagues.find((c) => c.runtimeAgentId === agentId)?.name ?? agentId;
+
+  // A pending message is reconciled once the runtime transcript contains it.
+  useEffect(() => {
+    if (!data) return;
+    setPending((ps) => ps.filter((p) => p.state === "failed" || p.state === "sending" || !data.messages.some((m) => m.role === "user" && m.text.includes(p.text.trim()) && (!m.createdAt || Date.parse(m.createdAt) >= p.sentAt - 120_000))));
+  }, [data]);
+  useEffect(() => { bottom.current?.scrollIntoView({ block: "end" }); }, [data?.messages.length, pending.length, active]);
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 240)}px`;
+  }, [text]);
+
+  async function deliver(p: Pending) {
+    setPending((ps) => [...ps.filter((x) => x.requestId !== p.requestId), { ...p, state: "sending", error: undefined }]);
+    try {
+      const res = await apiFetch<{ runId: string }>(`/api/chat/${employee.id}`, { method: "POST", body: { text: p.text, requestId: p.requestId } });
+      setPending((ps) => ps.map((x) => (x.requestId === p.requestId ? { ...x, state: "queued", runId: res.runId } : x)));
+      void refresh();
+    } catch (e) {
+      setPending((ps) => ps.map((x) => (x.requestId === p.requestId ? { ...x, state: "failed", error: e as ApiError } : x)));
+    }
+  }
+  const send = (t: string) => {
+    const v = t.trim();
+    if (!v) return;
+    setText("");
+    void deliver({ requestId: uuid(), text: v, state: "sending", sentAt: Date.now() });
+  };
+
+  const disabled = employee.status !== "ready";
+  const empty = data?.messages.length === 0 && pending.length === 0;
+  return (
+    <div className="flex flex-1 flex-col">
+      <div className="mx-auto w-full max-w-[780px] flex-1 px-4 pb-6">
+        <ErrorNote error={error} />
+        {empty && (
+          <div className="flex flex-col items-center pt-[10vh] text-center">
+            <Avatar name={employee.name} size={56} />
+            <h2 className="mt-4 text-2xl font-semibold tracking-tight">Ask {employee.name} anything</h2>
+            <p className="mt-1 max-w-md text-sm text-muted">{employee.title}. Remembers your conversations and can ask the colleagues you allowed.</p>
+            <div className="mt-6 flex flex-wrap justify-center gap-2">
+              {SUGGESTIONS.map((s) => <button key={s} disabled={disabled} onClick={() => send(s)} className="rounded-full border border-line px-3.5 py-1.5 text-sm text-muted hover:bg-surface hover:text-fg disabled:opacity-40">{s}</button>)}
+            </div>
+          </div>
+        )}
+        <div className="grid gap-6 pt-4" aria-live="polite">
+          {data?.messages.map((m) => (
+            m.role === "user" ? (
+              <article key={m.id} className="flex flex-col items-end">
+                <div className="max-w-[85%] rounded-3xl rounded-br-lg bg-raised px-4 py-2.5 whitespace-pre-wrap">{m.text}</div>
+                <span className="mt-1 text-[11px] text-faint">{fmtTime(m.createdAt)}</span>
+              </article>
+            ) : m.role === "other" ? (
+              <article key={m.id} className="rounded-2xl border border-line px-4 py-3">
+                <div className="mb-1 text-xs text-muted">Message from {nameOf(m.fromAgent ?? "another agent")}</div>
+                <Markdown text={m.text} />
+              </article>
+            ) : (
+              <article key={m.id} className="group">
+                <header className="mb-1.5 flex items-center gap-2 text-xs text-muted">
+                  <Avatar name={employee.name} size={20} /><span className="font-medium text-fg">{employee.name}</span>
+                  <span className="text-faint">{fmtTime(m.createdAt)}</span>
+                  {m.runId && <span className="font-mono text-faint opacity-0 transition-opacity group-hover:opacity-100" title="OpenClaw run id">{m.runId.slice(0, 8)}</span>}
+                </header>
+                {m.text && <Markdown text={m.text} />}
+                {m.tools && m.tools.length > 0 && <div className="mt-2 grid gap-1.5">{m.tools.map((t, i) => <ToolLine key={i} t={t} nameOf={nameOf} />)}</div>}
+              </article>
+            )
+          ))}
+          {pending.map((p) => (
+            <article key={p.requestId} className="flex flex-col items-end">
+              <div className={cx("max-w-[85%] rounded-3xl rounded-br-lg bg-raised px-4 py-2.5 whitespace-pre-wrap", p.state !== "failed" && "opacity-70")}>{p.text}</div>
+              <span className="mt-1 text-[11px] text-faint">{p.state === "queued" ? "accepted by the Gateway" : p.state === "sending" ? "sending…" : ""}</span>
+              {p.state === "failed" && (
+                <div className="mt-2 flex flex-wrap items-start justify-end gap-2">
+                  <ErrorNote error={p.error} />
+                  <Button size="sm" onClick={() => deliver(p)}>Retry</Button>
+                  <Button size="sm" variant="ghost" onClick={() => setPending((ps) => ps.filter((x) => x.requestId !== p.requestId))}>Discard</Button>
+                </div>
+              )}
+            </article>
+          ))}
+          {active && <Thinking name={employee.name} />}
+          <ErrorNote error={abortErr} />
+          <div ref={bottom} />
+        </div>
+      </div>
+      <div className="sticky bottom-0 bg-gradient-to-t from-bg via-bg to-transparent px-4 pt-6 pb-4">
+        <form className="mx-auto flex w-full max-w-[780px] items-end gap-2 rounded-[28px] border border-line bg-surface p-2 focus-within:border-muted"
+          onSubmit={(e) => { e.preventDefault(); send(text); }}>
+          <textarea ref={input} aria-label={`Message ${employee.name}`} value={text} onChange={(e) => setText(e.target.value)} rows={1} maxLength={16000}
+            placeholder={disabled ? `${employee.name} is not ready` : `Message ${employee.name}…`} disabled={disabled}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(text); } }}
+            className="max-h-60 min-h-[40px] flex-1 resize-none bg-transparent px-3 py-2 text-[15px] leading-6 placeholder:text-faint focus:outline-none" />
+          {active ? (
+            <button type="button" aria-label="Stop" title="Stop the run" className="flex size-10 items-center justify-center rounded-full border border-line hover:bg-raised"
+              onClick={async () => {
+                setAbortErr(null);
+                try { await apiFetch(`/api/chat/${employee.id}/abort`, { method: "POST", body: { runId: data?.activeRunIds[0] } }); void refresh(); }
+                catch (e) { setAbortErr(e as ApiError); }
+              }}><IconStop size={16} /></button>
+          ) : (
+            <button type="submit" aria-label="Send" disabled={disabled || !text.trim()} className="flex size-10 items-center justify-center rounded-full bg-fg text-bg disabled:opacity-25"><IconArrowUp size={18} /></button>
+          )}
+        </form>
+        <p className="mx-auto mt-2 max-w-[780px] text-center text-[11px] text-faint">Runs on your OpenClaw Gateway. Employees can make mistakes; they cannot send email, post or pay.</p>
+      </div>
+    </div>
+  );
+}

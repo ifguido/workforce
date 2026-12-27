@@ -1,0 +1,17 @@
+{
+  "name": "@workforce/company",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Shared company model for Workforce: role catalog, company templates, the company file format and the org chart builder.",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ui": "./src/ui/index.ts"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "react": "19.3.1"
+  }
+}

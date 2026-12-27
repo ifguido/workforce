@@ -1,0 +1,113 @@
+# Workforce — local, single trusted operator.
+# Derived from the upstream OpenClaw docker-compose.yml of release 2026.12.21,
+# hardened per MASTER_PLAN.md §10.2: the Gateway publishes NO host ports; only the
+# Workforce UI is published, and only on host loopback.
+name: workforce
+
+x-openclaw-env: &openclaw-env
+  HOME: /home/node
+  OPENCLAW_HOME: /home/node
+  TERM: xterm-256color
+  # Pin container-side paths (same reason as upstream compose: host values must not leak in).
+  OPENCLAW_STATE_DIR: /home/node/.openclaw
+  OPENCLAW_CONFIG_PATH: /home/node/.openclaw/openclaw.json
+  OPENCLAW_CONFIG_DIR: /home/node/.openclaw
+  OPENCLAW_WORKSPACE_DIR: /home/node/.openclaw/workspace
+  OPENCLAW_GATEWAY_PORT: "18789"
+  OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?run ./scripts/bootstrap.sh first}
+  OPENCLAW_DISABLE_BONJOUR: "1"
+  TZ: ${TZ:-UTC}
+
+x-openclaw-volumes: &openclaw-volumes
+  - claw_state:/home/node/.openclaw
+  - claw_workspace:/home/node/.openclaw/workspace
+  - claw_auth:/home/node/.config/openclaw
+
+services:
+  openclaw-gateway:
+    image: ${OPENCLAW_IMAGE:?set a pinned, tested image (tag@digest)}
+    init: true
+    restart: unless-stopped
+    # Provider credentials referenced by SecretRef (env source). Created empty by bootstrap; chmod 600, never committed.
+    env_file:
+      - .env.provider
+    environment: *openclaw-env
+    # bind=lan binds inside the container namespace only; nothing is published on the host.
+    command: ["node", "dist/index.js", "gateway", "--bind", "lan", "--port", "18789"]
+    volumes: *openclaw-volumes
+    cap_drop: [NET_RAW, NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      workforce_net:
+        # Fixed private address: the official Node client accepts plaintext ws:// to
+        # private IPs without the OPENCLAW_ALLOW_INSECURE_PRIVATE_WS break-glass.
+        ipv4_address: 10.247.57.10
+    healthcheck:
+      test: ["CMD", "node", "dist/docker-healthcheck.js"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    # No `ports:` — the browser can never reach the Gateway directly.
+    # No docker.sock, no host mounts, no privileged mode, no host network.
+
+  workforce:
+    image: ${WORKFORCE_IMAGE:-workforce:local}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    init: true
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: "0.0.0.0"
+      OPENCLAW_GATEWAY_URL: ws://10.247.57.10:18789
+      OPENCLAW_GATEWAY_TOKEN: ${OPENCLAW_GATEWAY_TOKEN:?run ./scripts/bootstrap.sh first}
+      WORKFORCE_DATA_DIR: /data
+      WORKFORCE_ALLOWED_HOSTS: "127.0.0.1:3000,localhost:3000"
+      TZ: ${TZ:-UTC}
+    volumes:
+      - app_data:/data
+    ports:
+      - "127.0.0.1:3000:3000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks:
+      workforce_net:
+        ipv4_address: 10.247.57.20
+    depends_on:
+      openclaw-gateway:
+        condition: service_healthy
+
+  # Official CLI, for onboarding/device approval/diagnostics only: `docker compose run --rm openclaw-cli ...`
+  openclaw-cli:
+    image: ${OPENCLAW_IMAGE:?set a pinned, tested image (tag@digest)}
+    profiles: [tools]
+    network_mode: "service:openclaw-gateway"
+    # Upstream: state writes verify the running Gateway's lock holder via its PID namespace.
+    pid: "service:openclaw-gateway"
+    entrypoint: ["node", "dist/index.js"]
+    env_file:
+      - .env.provider
+    environment:
+      <<: *openclaw-env
+      BROWSER: echo
+    volumes: *openclaw-volumes
+    cap_drop: [NET_RAW, NET_ADMIN]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      - openclaw-gateway
+
+volumes:
+  claw_state:
+  claw_workspace:
+  claw_auth:
+  app_data:
+
+networks:
+  workforce_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.247.57.0/24

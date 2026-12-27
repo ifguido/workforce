@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'" />
+    <title>Workforce</title>
+    <link rel="stylesheet" href="splash.css" />
+  </head>
+  <body>
+    <main>
+      <div class="brand">WORKFORCE</div>
+      <h1 id="title">Starting your company…</h1>
+      <ol id="steps">
+        <li data-step="prepare">Local data</li>
+        <li data-step="onboard">OpenClaw setup</li>
+        <li data-step="policy">Tool policy</li>
+        <li data-step="gateway">OpenClaw Gateway</li>
+        <li data-step="app">Workforce</li>
+      </ol>
+      <p id="message" role="status" aria-live="polite">Preparing…</p>
+      <div id="error" hidden>
+        <p id="error-text" role="alert"></p>
+        <div class="actions">
+          <button id="retry" type="button">Retry</button>
+          <button id="logs" type="button">Open logs</button>
+          <button id="quit" type="button">Quit</button>
+        </div>
+      </div>
+    </main>
+    <script src="splash.js"></script>
+  </body>
+</html>

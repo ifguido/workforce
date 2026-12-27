@@ -1,0 +1,7 @@
+# Development override ONLY: publishes the Gateway on host loopback so the (port 28789 on host loopback; 18789 may belong to a personal OpenClaw install)
+# Next.js dev server and scripts/smoke-openclaw.ts can run on the host.
+# Never use in a release. Usage: docker compose -f compose.yaml -f compose.dev.yaml up -d openclaw-gateway
+services:
+  openclaw-gateway:
+    ports:
+      - "127.0.0.1:28789:18789"

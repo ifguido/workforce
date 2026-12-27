@@ -1,0 +1,77 @@
+@import "tailwindcss";
+/* The shared org builder lives in a workspace package; scan it for classes too. */
+@source "../../packages/company/src";
+
+/* Monochrome, dark-first. Light follows the system preference. */
+@theme {
+  --color-bg: #0d0d0d;
+  --color-surface: #161616;
+  --color-raised: #1f1f1f;
+  --color-fg: #f2f2f2;
+  --color-muted: #9b9b9b;
+  --color-faint: #5f5f5f;
+  --color-line: #262626;
+  --color-ok: #7ee2a8;
+  --color-warn: #f3c969;
+  --color-err: #ff8f8f;
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --color-bg: #ffffff;
+    --color-surface: #f7f7f7;
+    --color-raised: #ececec;
+    --color-fg: #0f0f0f;
+    --color-muted: #666666;
+    --color-faint: #a3a3a3;
+    --color-line: #e5e5e5;
+    --color-ok: #1b7a43;
+    --color-warn: #8a5a00;
+    --color-err: #b42318;
+  }
+}
+
+html, body { background: var(--color-bg); color: var(--color-fg); }
+::selection { background: var(--color-fg); color: var(--color-bg); }
+*:focus-visible { outline: 2px solid var(--color-fg); outline-offset: 2px; border-radius: 6px; }
+textarea:focus-visible, input[type="text"]:focus-visible, input[type="password"]:focus-visible, input:not([type]):focus-visible { outline: none; }
+.scroll-thin { scrollbar-width: thin; scrollbar-color: var(--color-line) transparent; }
+
+.prose-wf { line-height: 1.65; }
+.prose-wf > :first-child { margin-top: 0; }
+.prose-wf p { margin: 0.6rem 0; }
+.prose-wf ul { list-style: disc; padding-left: 1.25rem; margin: 0.6rem 0; }
+.prose-wf ol { list-style: decimal; padding-left: 1.25rem; margin: 0.6rem 0; }
+.prose-wf li { margin: 0.2rem 0; }
+.prose-wf code { font-family: var(--font-mono); font-size: 0.85em; background: var(--color-raised); padding: 0.1rem 0.3rem; border-radius: 5px; }
+.prose-wf pre { font-family: var(--font-mono); font-size: 0.8rem; background: var(--color-surface); border: 1px solid var(--color-line); padding: 0.85rem; overflow-x: auto; margin: 0.75rem 0; border-radius: 12px; }
+.prose-wf pre code { background: transparent; padding: 0; }
+.prose-wf a { text-decoration: underline; text-underline-offset: 3px; }
+.prose-wf table { border-collapse: collapse; margin: 0.75rem 0; font-size: 0.9em; display: block; overflow-x: auto; }
+.prose-wf th, .prose-wf td { border: 1px solid var(--color-line); padding: 0.35rem 0.6rem; text-align: left; }
+.prose-wf th { background: var(--color-surface); font-weight: 600; }
+.prose-wf h1, .prose-wf h2, .prose-wf h3, .prose-wf h4 { font-weight: 600; margin: 1.1rem 0 0.4rem; letter-spacing: -0.01em; }
+.prose-wf h1 { font-size: 1.25rem; } .prose-wf h2 { font-size: 1.1rem; } .prose-wf h3 { font-size: 1rem; }
+.prose-wf blockquote { border-left: 2px solid var(--color-line); padding-left: 0.8rem; color: var(--color-muted); }
+.prose-wf hr { border: 0; border-top: 1px solid var(--color-line); margin: 1rem 0; }
+
+/* Org chart connectors (reporting lines), drawn with borders: no canvas, no SVG maths. */
+.org-tree ul { position: relative; display: flex; justify-content: center; padding-top: 22px; }
+.org-tree li { position: relative; display: flex; flex-direction: column; align-items: center; padding: 22px 6px 0; list-style: none; }
+.org-tree li::before, .org-tree li::after { content: ""; position: absolute; top: 0; right: 50%; width: 50%; height: 22px; border-top: 1px solid var(--color-line); }
+.org-tree li::after { right: auto; left: 50%; border-left: 1px solid var(--color-line); }
+.org-tree li:only-child::before, .org-tree li:only-child::after { display: none; }
+.org-tree li:only-child { padding-top: 0; }
+.org-tree li:first-child::before, .org-tree li:last-child::after { border: 0 none; }
+.org-tree li:last-child::before { border-right: 1px solid var(--color-line); border-radius: 0 10px 0 0; }
+.org-tree li:first-child::after { border-radius: 10px 0 0 0; }
+.org-tree ul ul::before { content: ""; position: absolute; top: 0; left: 50%; height: 22px; border-left: 1px solid var(--color-line); }
+.org-tree > ul { padding-top: 0; }
+
+/* A bare `grid` is a vertical stack: give it one shrinkable track so long, unbreakable or truncated
+   content never widens the page. Any grid-cols-* utility (utilities layer) still takes precedence. */
+@layer base {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,0 +1,53 @@
+// Workforce T0 security profile: "trusted single operator, restricted tools".
+// Applied with the official CLI (`openclaw config patch --file`), never by editing
+// openclaw.json while the Gateway runs. Verified against OpenClaw 2026.12.21 docs:
+//   docs/gateway/config-tools/tool-policy.md, sessions-and-subagents.md
+{
+  tools: {
+    // Smallest core profile (session_status + gateway maintenance), then add only
+    // what employees need: sessions_send for directed colleague delegation.
+    profile: "minimal",
+    alsoAllow: ["sessions_send"],
+    // Deny wins over allow. No shell/process, no host files, no browser/UI,
+    // no device/node control, no self-scheduling, no external messaging,
+    // no GitHub writes, no plugins/MCP, no Gateway admin, no ephemeral spawns.
+    deny: [
+      "group:runtime",
+      "group:fs",
+      "group:ui",
+      "group:nodes",
+      "group:automation",
+      "group:messaging",
+      "group:github",
+      "group:media",
+      "group:plugins",
+      "group:web",
+      "gateway",
+      "plugins",
+      "openclaw",
+      "browser",
+      "secrets",
+      "sessions_spawn",
+      "subagents",
+      "sessions_create",
+      "conversations_send",
+      "conversations_turn",
+    ],
+    elevated: { enabled: false },
+    // Code Mode defaults to "auto" and engages for "preferred" models (e.g.
+    // openai/gpt-6-astra) with the Node executor, which docs/tools/code-mode/executors.md
+    // states is trusted host execution, NOT a security boundary. Off in T0.
+    codeMode: { enabled: false },
+    // Agents see only their own sessions; colleagues are reachable only through
+    // explicit per-agent `send` allowlists (send-only, no history access).
+    // The allowlists themselves are owned by Workforce (reconciled on every
+    // employee/collaborator change) and seeded once by delegation.initial.json5,
+    // so re-applying this file never widens or clobbers them.
+    sessions: { visibility: "agent" },
+    agentToAgent: { enabled: true },
+  },
+  // Workforce manages each employee's workspace files (AGENTS.md, IDENTITY.md, USER.md), so the
+  // first-run "birth sequence" ritual is disabled (docs/concepts/agent-workspace.md: skipBootstrap).
+  // Employees have no file tools, so they could never complete and delete BOOTSTRAP.md themselves.
+  agents: { defaults: { skipBootstrap: true } },
+}

@@ -1,0 +1,24 @@
+{
+  "_note": "Hand-written fixture mirroring the message shapes observed from OpenClaw 2026.12.21 chat.history (see docs/openclaw-compatibility.md). Not real conversation data.",
+  "messages": [
+    { "role": "user", "content": [{ "type": "text", "text": "Ask Oliver for a goal" }], "timestamp": 1798335761257, "idempotencyKey": "run-1:user", "__openclaw": { "id": "m1", "seq": 1 } },
+    { "role": "assistant", "content": [{ "type": "thinking", "thinking": "secret reasoning" }, { "type": "toolCall", "id": "c1", "name": "tool_describe", "arguments": { "id": "sessions_send" } }], "timestamp": 1798335762000, "__openclaw": { "id": "m2", "seq": 2, "runId": "run-1" } },
+    { "role": "toolResult", "toolCallId": "c1", "toolName": "tool_describe", "content": [{ "type": "text", "text": "{\"id\":\"sessions_send\"}" }], "__openclaw": { "id": "m3", "seq": 3 } },
+    { "role": "assistant", "content": [{ "type": "toolCall", "id": "c2", "name": "dispatch_action", "arguments": { "id": "sessions_send", "args": { "agentId": "oliver", "message": "Give one goal" } } }], "timestamp": 1798335763000, "__openclaw": { "id": "m4", "seq": 4, "runId": "run-1" } },
+    { "role": "custom", "customType": "openclaw.nested-tool.v1", "display": true, "runId": "run-1", "timestamp": 1798335764000, "content": [
+      { "type": "toolCall", "id": "n1", "name": "sessions_send", "arguments": { "agentId": "oliver", "message": "Give one goal" } },
+      { "type": "toolResult", "content": [{ "type": "text", "text": "{\"runId\":\"r-ol\",\"sessionKey\":\"agent:oliver:main\",\"status\":\"ok\",\"reply\":\"Book five demos.\"}" }] }
+    ], "__openclaw": { "id": "m5", "seq": 5 } },
+    { "role": "toolResult", "toolCallId": "c2", "toolName": "dispatch_action", "content": [{ "type": "text", "text": "{\"runId\":\"r-ol\",\"status\":\"ok\",\"reply\":\"Book five demos.\"}" }], "__openclaw": { "id": "m6", "seq": 6 } },
+    { "role": "assistant", "content": [{ "type": "text", "text": "Oliver says: **Book five demos.** <script>alert(1)</script>" }], "timestamp": 1798335765000, "__openclaw": { "id": "m7", "seq": 7, "runId": "run-1" } }
+  ],
+  "inbound": [
+    { "role": "assistant", "content": "Give one goal", "timestamp": 1798335763500, "provenance": { "kind": "inter_session", "sourceSessionKey": "agent:alfred:main", "sourceTool": "sessions_send" }, "senderSession": { "sessionKey": "agent:alfred:main", "agentId": "alfred" }, "__openclaw": { "id": "i1", "seq": 9 } }
+  ],
+  "forbidden": [
+    { "role": "custom", "customType": "openclaw.nested-tool.v1", "runId": "run-2", "content": [
+      { "type": "toolCall", "id": "n2", "name": "sessions_send", "arguments": { "agentId": "alfred", "message": "hi" } },
+      { "type": "toolResult", "content": [{ "type": "text", "text": "{\"status\":\"forbidden\",\"error\":\"Agent-to-agent messaging denied by the requester agent tools.agentToAgent.send allowlist.\"}" }] }
+    ] }
+  ]
+}

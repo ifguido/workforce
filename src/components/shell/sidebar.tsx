@@ -1,0 +1,123 @@
+"use client";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { apiFetch, usePoll } from "../client-api";
+import { Avatar, cx } from "../ui";
+import { Logo } from "./brand";
+import { IconActivity, IconChart, IconClock, IconHome, IconLogout, IconMenu, IconOrg, IconPanel, IconPlus, IconSettings, IconWork } from "./icons";
+import type { NavState } from "@/server/services/nav";
+
+function Item({ href, icon, label, badge, collapsed, onNavigate }: { href: string; icon: ReactNode; label: string; badge?: number; collapsed: boolean; onNavigate: () => void }) {
+  const path = usePathname();
+  const active = href === "/" ? path === "/" : path === href || path.startsWith(`${href}/`);
+  return (
+    <Link href={href} onClick={onNavigate} aria-current={active ? "page" : undefined} title={collapsed ? label : undefined}
+      className={cx("flex h-9 items-center gap-3 rounded-full px-3 text-sm transition-colors", active ? "bg-raised font-medium text-fg" : "text-muted hover:bg-raised/60 hover:text-fg", collapsed && "justify-center px-0")}>
+      <span className="shrink-0">{icon}</span>
+      {!collapsed && <span className="truncate">{label}</span>}
+      {!collapsed && badge ? <span className="ml-auto rounded-full bg-fg px-1.5 text-[11px] font-semibold text-bg tabular-nums">{badge}</span> : null}
+      {collapsed && badge ? <span className="absolute ml-5 -mt-5 size-2 rounded-full bg-fg" /> : null}
+    </Link>
+  );
+}
+
+function subscribeSidebar(cb: () => void) {
+  window.addEventListener("wf-sidebar", cb);
+  window.addEventListener("storage", cb);
+  return () => { window.removeEventListener("wf-sidebar", cb); window.removeEventListener("storage", cb); };
+}
+
+export function Sidebar({ initial, children }: { initial: NavState; children: ReactNode }) {
+  const { data } = usePoll<NavState>("/api/nav", 8000);
+  const nav = data ?? initial;
+  const collapsed = useSyncExternalStore(subscribeSidebar, () => localStorage.getItem("wf.sidebar") === "collapsed", () => false);
+  const [open, setOpen] = useState(false);
+  const router = useRouter();
+  const path = usePathname();
+  const toggle = () => { localStorage.setItem("wf.sidebar", collapsed ? "open" : "collapsed"); window.dispatchEvent(new Event("wf-sidebar")); };
+  const close = () => setOpen(false);
+
+  const groups = new Map<string, NavState["employees"]>();
+  for (const e of nav.employees) {
+    const k = e.departmentName ?? "Team";
+    groups.set(k, [...(groups.get(k) ?? []), e]);
+  }
+
+  const body = (isCollapsed: boolean) => (
+    <div className="flex h-full flex-col">
+      <div className={cx("flex h-14 items-center gap-2 px-4", isCollapsed && "justify-center px-0")}>
+        <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight" onClick={close}>
+          <Logo />
+          {!isCollapsed && <span>Workforce</span>}
+        </Link>
+        {!isCollapsed && <button onClick={toggle} className="ml-auto hidden rounded-full p-1.5 text-muted hover:bg-raised hover:text-fg md:block" aria-label="Collapse sidebar"><IconPanel /></button>}
+      </div>
+      <div className="px-3 pb-2">
+        <Link href="/" onClick={close} className={cx("flex h-9 items-center gap-2 rounded-full border border-line px-3 text-sm font-medium hover:bg-raised", isCollapsed && "justify-center px-0")} title="New request">
+          <IconPlus size={16} />{!isCollapsed && "New request"}
+        </Link>
+      </div>
+      <nav aria-label="Main" className="grid gap-0.5 px-3">
+        <Item href="/" icon={<IconHome />} label="Home" collapsed={isCollapsed} onNavigate={close} />
+        <Item href="/work" icon={<IconWork />} label="Work" badge={nav.needsYou} collapsed={isCollapsed} onNavigate={close} />
+        <Item href="/company" icon={<IconOrg />} label="Company" collapsed={isCollapsed} onNavigate={close} />
+        <Item href="/dashboard" icon={<IconChart />} label="Dashboard" collapsed={isCollapsed} onNavigate={close} />
+        <Item href="/jobs" icon={<IconClock />} label="Jobs" collapsed={isCollapsed} onNavigate={close} />
+        <Item href="/activity" icon={<IconActivity />} label="Activity" collapsed={isCollapsed} onNavigate={close} />
+      </nav>
+      <div className="scroll-thin mt-4 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+        {!isCollapsed && nav.employees.length > 0 && <div className="px-3 pb-1 text-[11px] font-medium tracking-wide text-faint uppercase">Team</div>}
+        {[...groups.entries()].map(([dept, people]) => (
+          <div key={dept} className="mb-2">
+            {!isCollapsed && groups.size > 1 && <div className="px-3 pt-1 pb-0.5 text-[11px] text-faint">{dept}</div>}
+            {people.map((e) => {
+              const active = path === `/employees/${e.id}`;
+              return (
+                <Link key={e.id} href={`/employees/${e.id}`} onClick={close} title={`${e.name} · ${e.title}`}
+                  className={cx("flex h-9 items-center gap-2.5 rounded-full px-2 text-sm", active ? "bg-raised text-fg" : "text-muted hover:bg-raised/60 hover:text-fg", isCollapsed && "justify-center px-0")}>
+                  <span className="relative">
+                    <Avatar name={e.name} size={24} />
+                    <span className={cx("absolute -right-0.5 -bottom-0.5 size-2 rounded-full border-2 border-surface", e.working ? "bg-warn" : e.status === "ready" ? "bg-ok" : e.status === "provisioning" ? "bg-warn" : "bg-err")} aria-label={e.working ? "working" : e.status} />
+                  </span>
+                  {!isCollapsed && <span className="min-w-0 truncate"><span className="text-fg">{e.name}</span> <span className="text-xs text-faint">{e.title}</span></span>}
+                </Link>
+              );
+            })}
+          </div>
+        ))}
+        {nav.employees.length === 0 && !isCollapsed && <p className="px-3 text-xs text-faint">No employees yet.</p>}
+      </div>
+      <div className={cx("flex items-center gap-1 border-t border-line p-3", isCollapsed && "flex-col")}>
+        {isCollapsed && <button onClick={toggle} className="rounded-full p-2 text-muted hover:bg-raised hover:text-fg" aria-label="Expand sidebar"><IconPanel /></button>}
+        <Link href="/settings" onClick={close} title="Settings" className={cx("flex min-w-0 flex-1 items-center gap-2 rounded-full px-2 py-1.5 text-sm text-muted hover:bg-raised hover:text-fg", isCollapsed && "justify-center px-2")}>
+          <IconSettings />{!isCollapsed && <span className="truncate">{nav.company.name || "Settings"}</span>}
+        </Link>
+        <button title="Sign out" aria-label="Sign out" className="rounded-full p-2 text-muted hover:bg-raised hover:text-fg"
+          onClick={async () => { await apiFetch("/api/auth/logout", { method: "POST", body: {} }).catch(() => undefined); router.replace("/login"); }}>
+          <IconLogout />
+        </button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="flex min-h-screen">
+      <aside className={cx("sticky top-0 hidden h-screen shrink-0 border-r border-line bg-surface transition-[width] md:block", collapsed ? "w-[68px]" : "w-[260px]")}>{body(collapsed)}</aside>
+      {open && (
+        <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
+          <button className="absolute inset-0 bg-black/60" aria-label="Close navigation" onClick={close} />
+          <aside className="absolute inset-y-0 left-0 w-[280px] border-r border-line bg-surface">{body(false)}</aside>
+        </div>
+      )}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="sticky top-0 z-30 flex h-12 items-center gap-3 border-b border-line bg-bg/90 px-3 backdrop-blur md:hidden">
+          <button onClick={() => setOpen(true)} className="rounded-full p-2 text-muted hover:bg-raised hover:text-fg" aria-label="Open navigation"><IconMenu /></button>
+          <Link href="/" className="flex items-center gap-2 text-sm font-semibold"><Logo size={18} />Workforce</Link>
+          {nav.needsYou > 0 && <Link href="/work" className="ml-auto rounded-full bg-fg px-2 py-0.5 text-xs font-semibold text-bg">{nav.needsYou} need you</Link>}
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}

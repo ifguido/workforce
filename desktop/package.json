@@ -1,0 +1,27 @@
+{
+  "name": "workforce-desktop",
+  "productName": "Workforce",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Workforce desktop shell: supervises a bundled Node.js runtime running the OpenClaw Gateway and the Workforce server on loopback.",
+  "main": "src/main/main.js",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=24.16.0 <25"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.*\"",
+    "stage": "node scripts/stage-workforce.mjs && node scripts/fetch-node.mjs && node scripts/stage-openclaw.mjs",
+    "build:mac": "bash scripts/build.sh",
+    "build:win": "bash scripts/build.sh",
+    "dist": "electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "allowScripts": {
+    "electron-winstaller": false
+  }
+}

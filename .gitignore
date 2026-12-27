@@ -1,0 +1,33 @@
+node_modules/
+.next/
+.next-*/
+out/
+.env
+.env.*
+!.env.example
+data/
+*.db
+*.db-wal
+*.db-shm
+test-results/
+playwright-report/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+.DS_Store
+
+# Evidence (screenshots, runtime dumps) can contain real conversation content: local only.
+evidence/
+# Private planning document; not part of the public repository.
+MASTER_PLAN.md
+# Build outputs
+desktop/dist/
+desktop/out/
+desktop/resources/runtime/
+site/out/
+.vercel/
+
+# Local agent tooling
+.claude/
+tests/.tmp/
+site/public/install.sh

@@ -1,0 +1,70 @@
+# Workforce desktop packaging (electron-builder 26.18.0).
+# The Electron app itself is tiny (src/, in app.asar). The bundled runtime -- official
+# Node.js, the OpenClaw npm package and the Workforce standalone server -- is staged by
+# scripts/build.sh into resources/runtime and shipped OUTSIDE asar, because the bundled
+# Node.js (not Electron) executes it.
+appId: app.workforce.desktop
+productName: Workforce
+copyright: Copyright © 2026 Workforce
+directories:
+  output: dist
+  buildResources: build
+files:
+  - package.json
+  - src/**/*
+asar: true
+extraResources:
+  - from: resources/runtime
+    to: runtime
+  - from: runtime/app-launcher.cjs
+    to: runtime/app-launcher.cjs
+# No native dependencies of our own; never rebuild anything inside the staged runtime.
+npmRebuild: false
+nodeGypRebuild: false
+buildDependenciesFromSource: false
+# Never publish from a build (CI attaches artifacts to a draft release explicitly).
+publish: null
+electronFuses:
+  runAsNode: false
+  # Off on purpose while the app is only ad-hoc signed. On macOS this fuse keys cookie
+  # encryption to a Keychain item whose ACL is bound to the exact code hash, so every
+  # update (new ad-hoc hash) raises a blocking Keychain prompt and the app hangs until
+  # the user answers (verified). Cookies stay in the 0700 userData dir, next to the 0600
+  # Gateway token. Re-enable once builds carry a stable Developer ID signature.
+  enableCookieEncryption: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+  loadBrowserProcessSpecificV8Snapshot: false
+  # Re-sign ad hoc after flipping fuses (required on Apple Silicon).
+  resetAdHocDarwinSignature: true
+mac:
+  target:
+    - target: dmg
+      arch: [arm64]
+  category: public.app-category.productivity
+  # No Apple Developer ID is available: ad-hoc signature ("-"), no notarization.
+  # Gatekeeper therefore blocks the first launch; see desktop/README.md.
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  notarize: false
+  # Keep the official Node.js Foundation signature on the bundled node binary.
+  signIgnore:
+    - "Contents/Resources/runtime/node/bin/node$"
+  artifactName: Workforce-${version}-mac-${arch}.${ext}
+dmg:
+  writeUpdateInfo: false
+  artifactName: Workforce-${version}-mac-${arch}.${ext}
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  artifactName: Workforce-Setup-${version}-win-${arch}.${ext}
+nsis:
+  oneClick: true
+  perMachine: false
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+  artifactName: Workforce-Setup-${version}-win-${arch}.${ext}

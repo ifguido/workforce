@@ -1,0 +1,569 @@
+// Work engine: moves the ledger forward. It never fabricates results: every task is one real
+// OpenClaw turn (chat.send on a per-task session), observed through chat.history, and its
+// outcome comes only from the employee's validated workforce blocks.
+import { and, eq, inArray, ne } from "drizzle-orm";
+import { INTEGRATIONS, roleByKey, type Kpi } from "@workforce/company";
+import { db, schema } from "../db";
+import { runtime } from "../runtime/openclaw-adapter";
+import { blockText, runIdOf, type RawMessage } from "../runtime/normalize";
+import { AppError, errors } from "../../domain/errors";
+import { redact } from "../security/redact";
+import { getCompany } from "../services/company";
+import { getEmployeeRow, profileOf, writeInstructions, coordinatorRow, rewriteAllInstructions } from "../services/employees";
+import {
+  CAPS, addDeliverable, createProposal, createTask, getGoal, getProposal, goalTasks, recordDecision, recordEvent,
+  setProposal, setTask, updateGoalRow, getTask, type Task, type ProposalBody,
+} from "../services/ledger";
+import { extractBlocks, type PlanBlock, type ProposalBlock } from "./protocol";
+
+type Row = typeof schema.employees.$inferSelect;
+type History = { messages?: Array<RawMessage & { usage?: { input?: number; output?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string }>; sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] } };
+
+const INSTRUCTIONS_VERSION = "3";
+const now = () => new Date().toISOString();
+const fence = "```";
+
+interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean }
+const g = globalThis as unknown as { __wfEngine?: EngineState; __wfEngineTimer?: ReturnType<typeof setInterval> };
+export const engineState = (): EngineState => g.__wfEngine ?? { started: false, ticking: false, ticks: 0, lastScanAt: 0, lastSnapshotAt: 0, upgraded: false };
+
+export function startEngine(intervalMs = 3000) {
+  if (process.env.WORKFORCE_ENGINE === "off") return;
+  if (g.__wfEngineTimer) return;
+  g.__wfEngine = { started: true, ticking: false, ticks: 0, lastScanAt: 0, lastSnapshotAt: 0, upgraded: false };
+  g.__wfEngineTimer = setInterval(() => void tick(), intervalMs);
+  g.__wfEngineTimer.unref?.();
+}
+
+export async function tick(): Promise<void> {
+  const st = g.__wfEngine;
+  if (!st || st.ticking) return;
+  st.ticking = true;
+  try {
+    const { ops, admin } = runtime().connections();
+    if (ops.state !== "online" || admin.state !== "online") return;
+    if (!st.upgraded) {
+      await upgradeInstructions();
+      st.upgraded = true;
+    }
+    await settleRunning();
+    advanceGoals();
+    queueTriage();
+    await dispatchQueued();
+    if (Date.now() - st.lastScanAt > 120_000) {
+      st.lastScanAt = Date.now();
+      await scanForProposals();
+    }
+    if (Date.now() - st.lastSnapshotAt > 60 * 60_000) {
+      st.lastSnapshotAt = Date.now();
+      await refreshOpsSnapshots();
+    }
+    st.lastError = undefined;
+  } catch (e) {
+    st.lastError = e instanceof AppError ? `${e.code}: ${e.message}` : redact(String(e)).slice(0, 300);
+  } finally {
+    st.ticks++;
+    st.lastTickAt = now();
+    st.ticking = false;
+  }
+}
+
+async function upgradeInstructions() {
+  const cur = db().select().from(schema.settings).where(eq(schema.settings.key, "instructions.version")).get();
+  if (cur && JSON.parse(cur.valueJson) === INSTRUCTIONS_VERSION) return;
+  await rewriteAllInstructions({ identity: true });
+  const valueJson = JSON.stringify(INSTRUCTIONS_VERSION);
+  db().insert(schema.settings).values({ key: "instructions.version", valueJson }).onConflictDoUpdate({ target: schema.settings.key, set: { valueJson } }).run();
+}
+
+// ---------- usage & budgets (real numbers from sessions.usage) ----------
+
+type UsageCache = { at: number; byAgent: Map<string, { tokens: number; cost: number }> };
+const usageCache = new Map<string, UsageCache>();
+
+export async function usageByAgent(range: "today" | "7d" | "30d"): Promise<Map<string, { tokens: number; cost: number }>> {
+  const hit = usageCache.get(range);
+  if (hit && Date.now() - hit.at < 30_000) return hit.byAgent;
+  const day = new Date().toISOString().slice(0, 10);
+  const params = range === "today" ? { agentScope: "all", startDate: day, endDate: day, mode: "utc" } : { agentScope: "all", range };
+  const res = await runtime().call<{ sessions?: Array<{ agentId?: string; usage?: { totalTokens?: number; totalCost?: number } }> }>("sessions.usage", params);
+  const byAgent = new Map<string, { tokens: number; cost: number }>();
+  for (const s of res.sessions ?? []) {
+    if (!s.agentId) continue;
+    const cur = byAgent.get(s.agentId) ?? { tokens: 0, cost: 0 };
+    cur.tokens += s.usage?.totalTokens ?? 0;
+    cur.cost += s.usage?.totalCost ?? 0;
+    byAgent.set(s.agentId, cur);
+  }
+  usageCache.set(range, { at: Date.now(), byAgent });
+  return byAgent;
+}
+
+export function budgetFor(r: Row): number {
+  return profileOf(r).dailyTokenBudget ?? getCompany().profile.dailyTokenBudget;
+}
+
+// ---------- dispatch ----------
+
+const taskSessionKey = (r: Row, t: Task) => `agent:${r.runtimeAgentId}:wf-task-${t.id.slice(0, 8)}`;
+
+function depsOf(t: Task): string[] {
+  try { return JSON.parse(t.dependsOnJson) as string[]; } catch { return []; }
+}
+
+function readyToRun(t: Task): boolean {
+  if (t.kind === "plan" || t.kind === "work" || t.kind === "review") {
+    if (!t.goalId) return false;
+    const goal = getGoal(t.goalId);
+    if (t.kind === "plan" && goal.status !== "planning") return false;
+    if (t.kind === "work" && goal.status !== "active") return false;
+    if (t.kind === "review" && goal.status !== "reviewing") return false;
+  }
+  const deps = depsOf(t).map((id) => db().select().from(schema.tasks).where(eq(schema.tasks.id, id)).get());
+  return deps.every((d) => !d || !["proposed", "queued", "running"].includes(d.status));
+}
+
+async function dispatchQueued() {
+  const running = db().select().from(schema.tasks).where(eq(schema.tasks.status, "running")).all();
+  let slots = CAPS.runningGlobal - running.length;
+  if (slots <= 0) return;
+  const busy = new Set(running.map((t) => t.assigneeId));
+  const queued = db().select().from(schema.tasks).where(eq(schema.tasks.status, "queued")).all().sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.position - b.position);
+  const today = queued.length ? await usageByAgent("today") : new Map();
+  for (const t of queued) {
+    if (slots <= 0) break;
+    if (busy.has(t.assigneeId) || !readyToRun(t)) continue;
+    const r = getEmployeeRow(t.assigneeId);
+    if (r.status !== "ready") {
+      if (t.blockedReason !== "assignee not ready") setTask(t.id, { blockedReason: "assignee not ready" });
+      continue;
+    }
+    const used = today.get(r.runtimeAgentId)?.tokens ?? 0;
+    const budget = budgetFor(r);
+    if (used >= budget) {
+      const reason = `Waiting: ${r.name} reached today's token budget (${used.toLocaleString("en-US")} / ${budget.toLocaleString("en-US")})`;
+      if (t.blockedReason !== reason) { setTask(t.id, { blockedReason: reason }); recordEvent("budget.reached", "task", t.id, r.id, reason); }
+      continue;
+    }
+    await dispatch(t, r);
+    busy.add(t.assigneeId);
+    slots--;
+  }
+}
+
+async function dispatch(t: Task, r: Row) {
+  const sessionKey = taskSessionKey(r, t);
+  const rt = runtime();
+  try {
+    await rt.call("sessions.create", { key: sessionKey, agentId: r.runtimeAgentId, displayName: t.title.slice(0, 200) });
+  } catch (e) {
+    if (!(e instanceof AppError && /exist|already/i.test(e.message))) throw e;
+  }
+  const message = buildMessage(t, r);
+  const attempt = t.attempts + 1;
+  const res = await rt.call<{ runId?: string }>("chat.send", { sessionKey, agentId: r.runtimeAgentId, message, idempotencyKey: `wf-task-${t.id}-${attempt}` }, 30_000);
+  if (!res.runId) throw errors.runtimeOffline("Gateway did not accept the task");
+  setTask(t.id, { status: "running", attempts: attempt, sessionKey, runId: res.runId, startedAt: now(), blockedReason: null });
+  recordEvent("task.started", "task", t.id, r.id, `${r.name} started "${t.title}"`);
+}
+
+// ---------- messages ----------
+
+function nameOf(id: string | null): string {
+  if (!id) return "the founder";
+  try { const r = getEmployeeRow(id); return `${r.name} (${r.title})`; } catch { return "a former employee"; }
+}
+
+function protocolReminder(t: Task): string {
+  if (t.kind === "plan") return `End your reply with one plan block:\n${fence}workforce\n{"type":"plan","tasks":[{"assignee":"<agentId>","title":"…","detail":"what to deliver and how it will be verified","dependsOn":[]}]}\n${fence}`;
+  if (t.kind === "triage") return `End your reply with:\n${fence}workforce\n{"type":"triage","proposal":"${t.proposalId}","priority":"high|medium|low","recommendation":"approve|reject|clarify","rationale":"…"}\n${fence}`;
+  return `End your reply with:\n${fence}workforce\n{"type":"deliverable","task":"${t.id}","status":"done","summary":"…"}\n${fence}\n(use "status":"blocked" with "reason" if you cannot finish)`;
+}
+
+const INPUT_BUDGET = 22_000;
+const MESSAGE_MAX = 30_000;
+
+function inputsFor(t: Task): string {
+  const deps = depsOf(t);
+  const goalDone = t.kind === "review" && t.goalId ? goalTasks(t.goalId).filter((x) => x.kind === "work").map((x) => x.id) : [];
+  const ids = [...new Set([...deps, ...goalDone])];
+  const parts: string[] = [];
+  // Share one input budget across deliverables; say so explicitly when something is cut.
+  const each = Math.min(9000, Math.max(2500, Math.floor(INPUT_BUDGET / Math.max(1, ids.length))));
+  for (const id of ids) {
+    const dt = db().select().from(schema.tasks).where(eq(schema.tasks.id, id)).get();
+    if (!dt) continue;
+    const d = db().select().from(schema.deliverables).where(eq(schema.deliverables.taskId, id)).all().pop();
+    const head = `### ${dt.title} — ${nameOf(dt.assigneeId)} — ${dt.status}`;
+    if (!d) { parts.push(`${head}\n(no deliverable${dt.blockedReason ? `: ${dt.blockedReason}` : ""})`); continue; }
+    const cut = d.contentMd.length > each;
+    parts.push(`${head}\n${cut ? `${d.contentMd.slice(0, each)}\n[… shortened for length: ${d.contentMd.length - each} more characters. Summary: ${dt.resultSummary ?? "none"}]` : d.contentMd}`);
+  }
+  return parts.join("\n\n");
+}
+
+function notesFor(r: Row): string {
+  const notes = db().select().from(schema.proposals).where(and(eq(schema.proposals.targetEmployeeId, r.id), eq(schema.proposals.kind, "recommendation"))).all().slice(-5);
+  return notes.map((n) => `- From ${nameOf(n.authorId)}: ${n.title} — ${(JSON.parse(n.bodyJson) as ProposalBody).problem.slice(0, 300)}`).join("\n");
+}
+
+export function buildMessage(t: Task, r: Row): string {
+  const L: string[] = [];
+  const goal = t.goalId ? getGoal(t.goalId) : null;
+  if (t.kind === "plan") {
+    L.push(`[Workforce task ${t.id}] Plan the goal: ${goal?.title ?? t.title}`, "", "The founder set this goal:", t.detail, "",
+      "Create the plan now: 2 to 6 tasks for people on your roster (use their agentId as assignee). Do not do the work yourself.");
+  } else if (t.kind === "triage" && t.proposalId) {
+    const p = getProposal(t.proposalId);
+    const b = JSON.parse(p.bodyJson) as ProposalBody;
+    L.push(`[Workforce task ${t.id}] Triage proposal ${p.id} from ${nameOf(p.authorId)}: ${p.title}`, "",
+      `Kind: ${p.kind.replace("_", " ")}`, `Problem: ${b.problem}`, b.why ? `Why it matters: ${b.why}` : "", b.impact ? `Expected impact: ${b.impact}` : "",
+      b.needs.length ? `Needs: ${b.needs.map((n) => `${n.from}: ${n.what}`).join("; ")}` : "", b.validation ? `Validation: ${b.validation}` : "", "",
+      "Decide the priority and your recommendation for the founder, who makes the final decision. Consider duplicates, cost and impact.");
+  } else if (t.kind === "review") {
+    L.push(`[Workforce task ${t.id}] Review the finished goal: ${goal?.title ?? t.title}`, "", `Goal: ${goal?.detail ?? ""}`, "",
+      "Here is what the team delivered. Summarize for the founder: what was delivered, what is still unknown or blocked, and the recommended next step.", "", inputsFor(t));
+  } else if (t.kind === "validate" && t.proposalId) {
+    const p = getProposal(t.proposalId);
+    L.push(`[Workforce task ${t.id}] Validate the result of your proposal: ${p.title}`, "",
+      "The founder approved your proposal and the team finished the work. Check whether the result solves what you asked for, and state how it should be validated with real data.",
+      "Use status done if it does, blocked (with reason) if it does not.", "", inputsFor({ ...t, kind: "review", goalId: p.goalId } as Task));
+  } else {
+    L.push(`[Workforce task ${t.id}] ${t.title}`, "", goal ? `Goal: ${goal.title}` : "", `Requested by: ${nameOf(t.requesterId)}`, "", "What to deliver:", t.detail);
+    const inputs = inputsFor(t);
+    if (inputs) L.push("", "Inputs from colleagues (tasks this depends on):", inputs);
+    const notes = notesFor(r);
+    if (notes) L.push("", "Notes colleagues left for you:", notes);
+    L.push("", "Do the work now and put the full result in your reply. You may ask the colleagues listed in your instructions for help with sessions_send.");
+  }
+  // The protocol reminder is never cut: the body is shortened first.
+  const reminder = protocolReminder(t);
+  const body = L.filter((x, i, a) => !(x === "" && a[i - 1] === "")).join("\n");
+  return `${body.slice(0, MESSAGE_MAX - reminder.length - 2)}\n\n${reminder}`;
+}
+
+// ---------- settle running tasks ----------
+
+async function settleRunning() {
+  const running = db().select().from(schema.tasks).where(eq(schema.tasks.status, "running")).all();
+  for (const t of running) {
+    try {
+      await settle(t);
+    } catch (e) {
+      recordEvent("engine.error", "task", t.id, t.assigneeId, e instanceof AppError ? `${e.code}: ${e.message}` : String(e));
+    }
+  }
+}
+
+async function settle(t: Task) {
+  if (!t.sessionKey || !t.runId) return;
+  const r = getEmployeeRow(t.assigneeId);
+  const h = await runtime().call<History>("chat.history", { sessionKey: t.sessionKey, agentId: r.runtimeAgentId, limit: 80, maxChars: 200_000 });
+  const active = (h.sessionInfo?.activeRunIds ?? []).includes(t.runId);
+  const age = Date.now() - Date.parse(t.startedAt ?? t.updatedAt);
+  if (active) {
+    if (age > CAPS.taskTimeoutMs) {
+      await runtime().call("chat.abort", { sessionKey: t.sessionKey, agentId: r.runtimeAgentId, runId: t.runId }).catch(() => undefined);
+      setTask(t.id, { status: "failed", blockedReason: `Timed out after ${Math.round(CAPS.taskTimeoutMs / 60000)} min; the run was stopped`, finishedAt: now() });
+      recordEvent("task.timeout", "task", t.id, r.id, `"${t.title}" timed out`);
+    }
+    return;
+  }
+  const msgs = (h.messages ?? []).filter((m) => m.role === "assistant" && runIdOf(m) === t.runId);
+  const usage = msgs.reduce((a, m) => ({ i: a.i + (m.usage?.input ?? 0), o: a.o + (m.usage?.output ?? 0), c: a.c + (m.usage?.cost?.total ?? 0) }), { i: 0, o: 0, c: 0 });
+  const usagePatch = { inputTokens: usage.i, outputTokens: usage.o, costUsd: usage.c ? usage.c.toFixed(6) : null };
+  const texts = msgs.map((m) => blockText(m.content)).filter(Boolean);
+  const final = texts[texts.length - 1] ?? "";
+  const errored = msgs.find((m) => m.stopReason === "error" || m.errorMessage);
+  if (!final) {
+    if (age < 45_000) return; // the transcript may still be settling
+    const reason = errored?.errorMessage ? `Runtime error: ${redact(errored.errorMessage).slice(0, 300)}` : "The run ended without a reply (stopped or failed)";
+    setTask(t.id, { status: t.status === "running" ? "failed" : t.status, blockedReason: reason, finishedAt: now(), ...usagePatch });
+    recordEvent("task.failed", "task", t.id, r.id, `"${t.title}": ${reason}`);
+    return;
+  }
+  const all = extractBlocks(texts.join("\n\n"));
+  const last = extractBlocks(final);
+  setTask(t.id, usagePatch);
+  // Proposals may appear in any turn.
+  ingestProposals(all.blocks.filter((b): b is ProposalBlock => b.type === "proposal"), r, t.runId, t.sessionKey);
+
+  if (t.kind === "plan") return settlePlan(t, r, all.blocks.find((b): b is PlanBlock => b.type === "plan"), last.body || final, all.errors);
+  if (t.kind === "triage") {
+    const tri = all.blocks.find((b) => b.type === "triage");
+    if (tri && tri.type === "triage" && t.proposalId) {
+      setProposal(t.proposalId, { status: "awaiting_founder", priority: tri.priority, triageJson: JSON.stringify(tri) });
+      recordDecision("proposal", t.proposalId, `triaged_${tri.recommendation}`, `employee:${r.id}`, tri.rationale);
+      finishTask(t, r, "done", `Triage: ${tri.priority} priority, recommends ${tri.recommendation}`, last.body || final, true);
+    } else {
+      if (t.proposalId) setProposal(t.proposalId, { status: "awaiting_founder" });
+      finishTask(t, r, "needs_review", "No valid triage block", last.body || final, false, all.errors.join("; "));
+    }
+    return;
+  }
+  const del = all.blocks.find((b) => b.type === "deliverable");
+  if (del && del.type === "deliverable") finishTask(t, r, del.status === "done" ? "done" : "blocked", del.summary, last.body || final, true, del.reason);
+  else finishTask(t, r, "needs_review", "The reply has no valid deliverable block", last.body || final, false, all.errors.join("; ") || undefined);
+}
+
+function finishTask(t: Task, r: Row, status: "done" | "blocked" | "needs_review", summary: string, body: string, structured: boolean, reason?: string) {
+  setTask(t.id, { status, resultSummary: summary.slice(0, 400), blockedReason: status === "done" ? null : (reason ?? summary).slice(0, 800), finishedAt: now() });
+  if (body.trim()) addDeliverable({ taskId: t.id, goalId: t.goalId, employeeId: r.id, title: t.title, contentMd: body, structured, runId: t.runId, sessionKey: t.sessionKey });
+  const verb = status === "done" ? "delivered" : status === "blocked" ? "is blocked on" : "replied to (needs review)";
+  recordEvent(`task.${status}`, "task", t.id, r.id, `${r.name} ${verb} "${t.title}"${status === "blocked" && reason ? `: ${reason}` : ""}`);
+}
+
+function settlePlan(t: Task, r: Row, plan: PlanBlock | undefined, body: string, errs: string[]) {
+  const goal = getGoal(t.goalId!);
+  if (!plan) {
+    finishTask(t, r, "needs_review", "No valid plan block", body, false, errs.join("; ") || "The reply has no plan block");
+    return;
+  }
+  const employees = db().select().from(schema.employees).where(ne(schema.employees.status, "archived")).all();
+  const existing = goalTasks(goal.id).filter((x) => x.kind === "work" && x.status !== "cancelled");
+  const room = Math.max(0, CAPS.tasksPerGoal - existing.length);
+  const idByIndex: Array<string | null> = [];
+  const skipped: string[] = [];
+  const auto = getCompany().profile.approvals === "auto" || goal.origin === "proposal";
+  plan.tasks.slice(0, Math.min(CAPS.planTasks, room)).forEach((p, i) => {
+    const a = employees.find((e) => e.runtimeAgentId === p.assignee || e.name.toLowerCase() === p.assignee.toLowerCase());
+    if (!a || a.status !== "ready") { skipped.push(`${p.title} (unknown assignee "${p.assignee}")`); idByIndex.push(null); return; }
+    if (existing.some((x) => x.title.trim().toLowerCase() === p.title.trim().toLowerCase())) { skipped.push(`${p.title} (duplicate)`); idByIndex.push(null); return; }
+    const deps = p.dependsOn.filter((d) => d < i).map((d) => idByIndex[d]).filter((x): x is string => Boolean(x));
+    const nt = createTask({ goalId: goal.id, proposalId: goal.proposalId, kind: "work", title: p.title, detail: p.detail, assigneeId: a.id, requesterId: r.id, status: auto ? "queued" : "proposed", dependsOnJson: JSON.stringify(deps), position: i + 1 });
+    idByIndex.push(nt.id);
+  });
+  const made = idByIndex.filter(Boolean).length;
+  if (!made) {
+    finishTask(t, r, "needs_review", "The plan had no usable tasks", body, true, skipped.join("; "));
+    return;
+  }
+  finishTask(t, r, "done", `Plan with ${made} task(s)${skipped.length ? `; skipped: ${skipped.join("; ")}` : ""}`, body, true);
+  updateGoalRow(goal.id, { status: auto ? "active" : "awaiting_approval" });
+  recordEvent("goal.planned", "goal", goal.id, r.id, `${r.name} planned "${goal.title}": ${made} task(s)${auto ? "" : ", waiting for your approval"}`);
+}
+
+// ---------- proposals ----------
+
+function ingestProposals(blocks: ProposalBlock[], author: Row, runId: string, sessionKey: string | null) {
+  blocks.slice(0, CAPS.proposalsPerRun).forEach((b, i) => {
+    const target = b.to ? db().select().from(schema.employees).where(eq(schema.employees.runtimeAgentId, b.to)).get() : undefined;
+    const kind = b.kind === "recommendation" && !target ? "issue" : b.kind;
+    const p = createProposal({
+      sourceKey: `${runId}:${i}`, authorId: author.id, kind, title: b.title,
+      body: { problem: b.problem, why: b.why, impact: b.impact, needs: b.needs, validation: b.validation },
+      targetEmployeeId: kind === "recommendation" ? target?.id ?? null : null, sourceSessionKey: sessionKey, sourceRunId: runId,
+    });
+    if (p && p.kind === "recommendation" && target && target.status === "ready") void deliverNote(p.id, author, target, b);
+    // The coordinator's own proposals skip triage: they go straight to the founder.
+    if (p && p.status === "triaging" && coordinatorRow()?.id === author.id) setProposal(p.id, { status: "awaiting_founder" });
+  });
+}
+
+async function deliverNote(proposalId: string, author: Row, target: Row, b: ProposalBlock) {
+  try {
+    await runtime().call("chat.inject", {
+      sessionKey: target.mainSessionKey ?? `agent:${target.runtimeAgentId}:main`, agentId: target.runtimeAgentId, label: "Workforce note",
+      message: `Note from ${author.name} (${author.title}): ${b.title}\n\n${b.problem}${b.why ? `\n\nWhy: ${b.why}` : ""}`,
+    });
+    recordEvent("note.delivered", "proposal", proposalId, author.id, `${author.name} left a note for ${target.name}: ${b.title}`);
+  } catch (e) {
+    recordEvent("note.failed", "proposal", proposalId, author.id, `Could not deliver note to ${target.name}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function queueTriage() {
+  const coord = coordinatorRow();
+  if (!coord || coord.status !== "ready") return;
+  const pending = db().select().from(schema.proposals).where(eq(schema.proposals.status, "triaging")).all();
+  const open = db().select().from(schema.tasks).where(and(eq(schema.tasks.kind, "triage"), inArray(schema.tasks.status, ["queued", "running"]))).all();
+  if (open.length >= 3) return;
+  for (const p of pending.slice(0, 3 - open.length)) {
+    const has = db().select().from(schema.tasks).where(and(eq(schema.tasks.proposalId, p.id), eq(schema.tasks.kind, "triage"))).all();
+    if (has.length) continue;
+    createTask({ proposalId: p.id, kind: "triage", title: `Triage: ${p.title}`.slice(0, 160), detail: p.title, assigneeId: coord.id, requesterId: p.authorId, status: "queued" });
+  }
+}
+
+// ---------- goal progression ----------
+
+export function advanceGoals() {
+  const goals = db().select().from(schema.goals).where(inArray(schema.goals.status, ["active", "reviewing", "needs_input"])).all();
+  for (const goal of goals) {
+    const ts = goalTasks(goal.id);
+    if (goal.status === "active") {
+      const work = ts.filter((t) => t.kind === "work");
+      if (!work.length || work.some((t) => ["proposed", "queued", "running"].includes(t.status))) continue;
+      if (work.every((t) => t.status === "cancelled")) {
+        updateGoalRow(goal.id, { status: "cancelled", completedAt: now() });
+        continue;
+      }
+      createTask({ goalId: goal.id, proposalId: goal.proposalId, kind: "review", title: `Review: ${goal.title}`.slice(0, 160), detail: goal.detail, assigneeId: goal.coordinatorId, requesterId: null, status: "queued", position: 99 });
+      updateGoalRow(goal.id, { status: "reviewing" });
+      recordEvent("goal.reviewing", "goal", goal.id, goal.coordinatorId, `All tasks of "${goal.title}" finished; review started`);
+    } else {
+      const work = ts.filter((t) => t.kind === "work");
+      const stuck = work.filter((t) => t.status === "blocked" || t.status === "needs_review");
+      if (goal.status === "needs_input") {
+        // Waiting on the founder: done once every stuck task was accepted, retried or cancelled.
+        if (stuck.length || ts.some((t) => ["proposed", "queued", "running"].includes(t.status))) continue;
+        updateGoalRow(goal.id, { status: "done", completedAt: now() });
+        recordEvent("goal.done", "goal", goal.id, goal.coordinatorId, `Goal "${goal.title}" completed`);
+      } else {
+        const review = ts.filter((t) => t.kind === "review").pop();
+        const reviewOpen = !!review && ["proposed", "queued", "running"].includes(review.status);
+        if (work.some((t) => ["proposed", "queued", "running"].includes(t.status))) {
+          // Work was re-run during the review: review again once it finishes.
+          if (!reviewOpen) updateGoalRow(goal.id, { status: "active" });
+          continue;
+        }
+        if (!review || review.status !== "done") continue;
+        const d = db().select().from(schema.deliverables).where(eq(schema.deliverables.taskId, review.id)).all().pop();
+        const summary = (review.resultSummary ?? d?.contentMd ?? "").slice(0, 2000);
+        if (stuck.length) {
+          // Honest outcome: the team went as far as it could; the rest needs the founder.
+          updateGoalRow(goal.id, { status: "needs_input", summary });
+          recordEvent("goal.needs_input", "goal", goal.id, goal.coordinatorId, `"${goal.title}": ${work.length - stuck.length}/${work.length} tasks done; ${stuck.length} need your input`);
+          continue;
+        }
+        updateGoalRow(goal.id, { status: "done", summary, completedAt: now() });
+        recordEvent("goal.done", "goal", goal.id, goal.coordinatorId, `Goal "${goal.title}" completed`);
+      }
+      if (goal.proposalId) {
+        const p = getProposal(goal.proposalId);
+        setProposal(p.id, { status: "done" });
+        const author = getEmployeeRow(p.authorId);
+        if (author.status === "ready") createTask({ proposalId: p.id, kind: "validate", title: `Validate: ${p.title}`.slice(0, 160), detail: p.title, assigneeId: author.id, requesterId: null, status: "queued" });
+      }
+    }
+  }
+  // Validation results close the loop on proposals.
+  for (const t of db().select().from(schema.tasks).where(and(eq(schema.tasks.kind, "validate"), eq(schema.tasks.status, "done"))).all()) {
+    if (!t.proposalId) continue;
+    const p = getProposal(t.proposalId);
+    if (p.status === "done") {
+      setProposal(p.id, { status: "validated" });
+      recordEvent("proposal.validated", "proposal", p.id, t.assigneeId, `${nameOf(t.assigneeId)} validated "${p.title}": ${t.resultSummary ?? ""}`);
+    }
+  }
+}
+
+// ---------- cancel ----------
+
+/** Re-read a finished task's reply from the runtime (no new model turn), e.g. after a parser fix. */
+export function reparseTask(id: string, actor = "founder") {
+  const t = getTask(id);
+  if (!["needs_review", "blocked", "failed"].includes(t.status) || !t.runId || !t.sessionKey) throw errors.conflict("Only finished tasks with a recorded run can be re-read");
+  db().delete(schema.deliverables).where(eq(schema.deliverables.taskId, id)).run();
+  setTask(id, { status: "running", blockedReason: null, resultSummary: null, finishedAt: null });
+  recordDecision("task", id, "reparse", actor);
+  return getTask(id);
+}
+
+export async function cancelTask(id: string, actor = "founder") {
+  const t = getTask(id);
+  if (!["proposed", "queued", "running"].includes(t.status)) throw errors.conflict(`Task is ${t.status}`);
+  if (t.status === "running" && t.sessionKey && t.runId) {
+    const r = getEmployeeRow(t.assigneeId);
+    await runtime().call("chat.abort", { sessionKey: t.sessionKey, agentId: r.runtimeAgentId, runId: t.runId });
+  }
+  setTask(id, { status: "cancelled", blockedReason: "cancelled by the founder", finishedAt: now() });
+  recordDecision("task", id, "cancelled", actor);
+  recordEvent("task.cancelled", "task", id, t.assigneeId, `"${t.title}" cancelled`);
+  return getTask(id);
+}
+
+export async function cancelGoal(id: string, actor = "founder") {
+  const goal = getGoal(id);
+  if (["done", "cancelled", "failed"].includes(goal.status)) throw errors.conflict(`Goal is ${goal.status}`);
+  for (const t of goalTasks(id).filter((x) => ["proposed", "queued", "running"].includes(x.status))) await cancelTask(t.id, actor);
+  updateGoalRow(id, { status: "cancelled", completedAt: now() });
+  recordDecision("goal", id, "cancelled", actor);
+  recordEvent("goal.cancelled", "goal", id, null, `Goal "${goal.title}" cancelled`);
+  return getGoal(id);
+}
+
+// ---------- scanning chats and job runs for proposals ----------
+
+function watermark(key: string): number {
+  const r = db().select().from(schema.settings).where(eq(schema.settings.key, key)).get();
+  return r ? Number(JSON.parse(r.valueJson)) || 0 : 0;
+}
+function setWatermark(key: string, v: number) {
+  const valueJson = JSON.stringify(v);
+  db().insert(schema.settings).values({ key, valueJson }).onConflictDoUpdate({ target: schema.settings.key, set: { valueJson } }).run();
+}
+
+async function scanSession(r: Row, sessionKey: string) {
+  const wmKey = `scan.${sessionKey}`;
+  const since = watermark(wmKey);
+  const h = await runtime().call<History>("chat.history", { sessionKey, agentId: r.runtimeAgentId, limit: 40, maxChars: 100_000 });
+  let max = since;
+  for (const m of h.messages ?? []) {
+    const seq = (m.__openclaw as { seq?: number } | undefined)?.seq ?? 0;
+    if (m.role !== "assistant" || seq <= since) continue;
+    max = Math.max(max, seq);
+    const runId = runIdOf(m);
+    if (!runId || db().select().from(schema.tasks).where(eq(schema.tasks.runId, runId)).get()) continue; // task runs are handled by settle()
+    const blocks = extractBlocks(blockText(m.content)).blocks.filter((b): b is ProposalBlock => b.type === "proposal");
+    if (blocks.length) ingestProposals(blocks, r, runId, sessionKey);
+  }
+  if (max > since) setWatermark(wmKey, max);
+}
+
+async function scanForProposals() {
+  const rows = db().select().from(schema.employees).where(eq(schema.employees.status, "ready")).all();
+  for (const r of rows) await scanSession(r, r.mainSessionKey ?? `agent:${r.runtimeAgentId}:main`).catch(() => undefined);
+  const since = watermark("scan.cron");
+  const runs = await runtime().call<{ entries?: Array<{ runAtMs?: number; sessionKey?: string; status?: string; jobId?: string }> }>("cron.runs", { scope: "all", limit: 20 });
+  let max = since;
+  for (const e of runs.entries ?? []) {
+    if (!e.sessionKey || !e.runAtMs || e.runAtMs <= since) continue;
+    max = Math.max(max, e.runAtMs);
+    const agentId = /^agent:([^:]+):/.exec(e.sessionKey)?.[1];
+    const r = rows.find((x) => x.runtimeAgentId === agentId);
+    if (r) await scanSession(r, e.sessionKey).catch(() => undefined);
+  }
+  if (max > since) setWatermark("scan.cron", max);
+}
+
+// ---------- operations snapshot for data roles ----------
+
+export async function opsSnapshot(): Promise<string> {
+  const rows = db().select().from(schema.employees).where(ne(schema.employees.status, "archived")).all();
+  const since = Date.now() - 7 * 86_400_000;
+  const recent = <T extends { createdAt: string }>(xs: T[]) => xs.filter((x) => Date.parse(x.createdAt) >= since);
+  const tasks = recent(db().select().from(schema.tasks).all());
+  const goals = recent(db().select().from(schema.goals).all());
+  const props = recent(db().select().from(schema.proposals).all());
+  const usage = await usageByAgent("7d");
+  const totalTokens = [...usage.values()].reduce((a, u) => a + u.tokens, 0);
+  const totalCost = [...usage.values()].reduce((a, u) => a + u.cost, 0);
+  const missing = new Map<string, string[]>();
+  for (const r of rows) for (const k of profileOf(r).kpis as Kpi[]) if (k.source.kind === "integration") {
+    const list = missing.get(k.source.integration) ?? [];
+    list.push(`${k.name} (${r.name})`);
+    missing.set(k.source.integration, list);
+  }
+  const top = rows.map((r) => ({ r, u: usage.get(r.runtimeAgentId) })).filter((x) => x.u).sort((a, b) => b.u!.tokens - a.u!.tokens).slice(0, 6);
+  const L = [
+    `As of ${new Date().toISOString().slice(0, 16)}Z (last 7 days):`,
+    `- Employees: ${rows.length} active (${rows.filter((r) => r.status === "ready").length} ready).`,
+    `- Goals: ${goals.length} created, ${goals.filter((x) => x.status === "done").length} done.`,
+    `- Tasks: ${tasks.filter((t) => t.status === "done").length} done, ${tasks.filter((t) => t.status === "blocked").length} blocked, ${tasks.filter((t) => t.status === "failed").length} failed, ${tasks.filter((t) => ["queued", "running", "proposed"].includes(t.status)).length} open.`,
+    `- Proposals: ${props.length} submitted, ${props.filter((p) => ["approved", "done", "validated"].includes(p.status)).length} approved, ${props.filter((p) => p.status === "rejected").length} rejected.`,
+    `- AI usage: ${totalTokens.toLocaleString("en-US")} tokens, estimated ${totalCost.toFixed(2)} USD at list price (from the runtime).`,
+    ...top.map((x) => `  - ${x.r.name}: ${x.u!.tokens.toLocaleString("en-US")} tokens`),
+    "- Business integrations connected: none. Workforce has no access to product analytics, CRM, billing or support data yet.",
+    "- KPIs with NO data source:",
+    ...[...missing.entries()].map(([k, v]) => `  - ${INTEGRATIONS[k as keyof typeof INTEGRATIONS]}: ${v.slice(0, 6).join(", ")}`),
+  ];
+  return L.join("\n");
+}
+
+async function refreshOpsSnapshots() {
+  const rows = db().select().from(schema.employees).where(eq(schema.employees.status, "ready")).all().filter((r) => roleByKey(r.roleKey ?? "")?.receivesOpsSnapshot);
+  if (!rows.length) return;
+  const snap = await opsSnapshot();
+  for (const r of rows) await writeInstructions(r, { opsSnapshot: snap }).catch(() => undefined);
+}

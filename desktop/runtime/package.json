@@ -1,0 +1,10 @@
+{
+  "name": "workforce-desktop-openclaw-runtime",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pinned OpenClaw Gateway runtime bundled into the Workforce desktop app. Installed with `npm ci --omit=dev --ignore-scripts` by scripts/stage-openclaw.mjs using the bundled Node.js.",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "openclaw": "2026.12.21"
+  }
+}

@@ -1,0 +1,7 @@
+// Applied ONCE by bootstrap on a fresh install. Afterwards Workforce owns these
+// lists. Never leave tools.agentToAgent.allow empty: an empty list means ALL agents
+// may reach each other (docs/gateway/config-tools/sessions-and-subagents.md).
+{
+  tools: { agentToAgent: { allow: ["main"] } },
+  agents: { entries: { main: { tools: { agentToAgent: { send: [] } } } } },
+}

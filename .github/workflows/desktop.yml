@@ -1,0 +1,99 @@
+# Workforce desktop app: macOS arm64 dmg + Windows x64 NSIS installer.
+# Artifacts are unsigned (macOS: ad-hoc signature, not notarized; Windows: no
+# Authenticode). On v* tags they are attached to a DRAFT release for manual review.
+# Actions are pinned to full commit SHAs (tag in the trailing comment).
+name: desktop
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            label: macos-arm64
+            artifact: workforce-desktop-mac-arm64
+            files: desktop/dist/*.dmg
+          - os: windows-latest
+            label: windows-x64
+            artifact: workforce-desktop-win-x64
+            files: desktop/dist/*.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: bash
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pnpm version comes from "packageManager" in the root package.json.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install root app dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install desktop toolchain
+        working-directory: desktop
+        run: npm ci
+
+      - name: Desktop unit tests
+        working-directory: desktop
+        run: npm test
+
+      - name: Build (root app, staged runtime, electron-builder)
+        run: bash desktop/scripts/build.sh
+
+      # Launches the packaged app with an isolated userData and checks the local stack.
+      - name: Smoke test the packaged app (macOS)
+        if: runner.os == 'macOS'
+        run: node desktop/scripts/smoke-mac.mjs --app "desktop/dist/mac-arm64/Workforce.app" --work "$RUNNER_TEMP/workforce-smoke"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+          retention-days: 14
+
+  draft-release:
+    name: attach to draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          draft: true
+          files: artifacts/*
+          fail_on_unmatched_files: true
