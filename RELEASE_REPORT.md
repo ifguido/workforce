@@ -71,6 +71,7 @@ Goals whose tasks could not be finished because data was missing used to end as 
 | `pnpm typecheck` (app and packages), `pnpm lint` | clean |
 | `desktop: npm test` | 10/10 |
 | Desktop packaged smoke (`desktop/scripts/smoke-mac.mjs`) on the final 0.2.0 dmg | 31/31 |
+| GitHub Actions `desktop` workflow: macOS arm64 build and packaged smoke; Windows x64 build | pass (smoke 31/31 on the runner) |
 | `dod-clean-install.spec.ts`, clean app on the dev Gateway | pass (44 s) |
 | `dod-clean-install.spec.ts`, desktop dmg with an invalid key | pass: rejection shown, nothing proceeds |
 | Website builder flow on production | pass |
