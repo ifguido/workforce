@@ -64,6 +64,14 @@ jobs:
         working-directory: desktop
         run: npm test
 
+      # electron-builder's ad-hoc signing opens the whole openclaw tree at once; the
+      # runner's per-process file limit is too low for it (EMFILE).
+      - name: Raise the open-file limits (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          sudo sysctl -w kern.maxfiles=524288 kern.maxfilesperproc=524288
+          sudo launchctl limit maxfiles 524288 524288 || true
+
       - name: Build (root app, staged runtime, electron-builder)
         run: bash desktop/scripts/build.sh
 

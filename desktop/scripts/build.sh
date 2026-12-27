@@ -12,7 +12,8 @@
 set -euo pipefail
 # electron-builder copies the openclaw dependency tree (tens of thousands of files)
 # with many files open at once; CI macOS runners default to 256 and fail with EMFILE.
-ulimit -n 65536 2>/dev/null || ulimit -n 10240 2>/dev/null || true
+ulimit -n 524288 2>/dev/null || ulimit -n 65536 2>/dev/null || ulimit -n 10240 2>/dev/null || true
+echo "open-file limit: $(ulimit -n)"
 cd "$(dirname "$0")/.."
 desktop_dir="$(pwd)"
 repo_root="$(cd .. && pwd)"
