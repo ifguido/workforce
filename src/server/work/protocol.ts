@@ -43,10 +43,17 @@ export const triageBlock = z.object({
   rationale: s(1200),
 });
 
-export const workBlock = z.discriminatedUnion("type", [planBlock, deliverableBlock, proposalBlock, triageBlock]);
+/** Coordinator only: re-run blocked tasks after the founder said what changed. */
+export const resumeBlock = z.object({
+  type: z.literal("resume"),
+  tasks: z.array(z.object({ id: s(64), note: s(1200) })).min(1).max(12),
+});
+
+export const workBlock = z.discriminatedUnion("type", [planBlock, deliverableBlock, proposalBlock, triageBlock, resumeBlock]);
 export type WorkBlock = z.infer<typeof workBlock>;
 export type PlanBlock = z.infer<typeof planBlock>;
 export type ProposalBlock = z.infer<typeof proposalBlock>;
+export type ResumeBlock = z.infer<typeof resumeBlock>;
 
 const FENCE = /```workforce[^\n]*\n([\s\S]*?)```/g;
 

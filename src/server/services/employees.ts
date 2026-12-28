@@ -9,6 +9,8 @@ import { mergeManagedBlock, renderManagedBlock, slugAgentId, type Colleague } fr
 import { roleByKey, type Kpi } from "@workforce/company";
 import { getCompany, departmentName } from "./company";
 import { computerAccess } from "./computer";
+import { CAPS } from "./caps";
+import type { BlockedTask } from "./instructions";
 import { logOperation, finishOperation } from "./operations";
 import { redact } from "../security/redact";
 
@@ -104,6 +106,26 @@ export function coordinatorRow(): Row | undefined {
   return active.find((e) => e.roleKey === "chief-of-staff") ?? active.find((e) => e.roleKey === "ceo") ?? active.find((e) => /chief of staff/i.test(e.title)) ?? active.find((e) => !e.managerId);
 }
 
+/** Tasks that stopped (blocked or failed) and are not cancelled, newest first, for the coordinator. */
+export function blockedWork(limit = 15): BlockedTask[] {
+  const tasks = db().select().from(schema.tasks).all().filter((t) => t.status === "blocked" || t.status === "failed");
+  const people = new Map(db().select().from(schema.employees).all().map((e) => [e.id, e]));
+  const goals = new Map(db().select().from(schema.goals).all().map((g) => [g.id, g]));
+  return tasks
+    .filter((t) => !t.goalId || !["cancelled", "done"].includes(goals.get(t.goalId)?.status ?? ""))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+    .slice(0, limit)
+    .map((t) => ({
+      id: t.id, title: t.title, assignee: people.get(t.assigneeId)?.name ?? "unknown", goal: t.goalId ? goals.get(t.goalId)?.title : undefined,
+      reason: (t.blockedReason ?? "").replace(/\s+/g, " ").trim().slice(0, 280) || undefined, status: t.status, attempts: t.attempts, maxAttempts: CAPS.attempts,
+    }));
+}
+
+/** Changes whenever the coordinator's blocked-work list would render differently. */
+export function blockedWorkDigest(): string {
+  return blockedWork().map((b) => `${b.id}:${b.status}:${b.attempts}:${b.reason ?? ""}`).join("|");
+}
+
 /** Write the managed AGENTS.md block with an optimistic precondition (expectedHash/expectedMissing). */
 export async function writeInstructions(r: Row, opts: { opsSnapshot?: string } = {}): Promise<string> {
   const rt = runtime();
@@ -130,6 +152,7 @@ export async function writeInstructions(r: Row, opts: { opsSnapshot?: string } =
     responsibilities: profile.responsibilities, playbook: role?.playbook ?? [], kpis: profile.kpis,
     coordinator: isCoordinator,
     roster: isCoordinator ? active.filter((e) => e.id !== r.id).map(asColleague) : undefined,
+    blocked: isCoordinator ? blockedWork() : undefined,
     opsSnapshot,
     computer: await computerAccess().then((c) => (c.enabled ? { nodeName: c.nodeName ?? "the founder's computer", platform: c.platform } : undefined)).catch(() => undefined),
   });

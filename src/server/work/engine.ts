@@ -10,12 +10,12 @@ import { AppError, errors } from "../../domain/errors";
 import { redact } from "../security/redact";
 import { getCompany } from "../services/company";
 import { computerAccess } from "../services/computer";
-import { getEmployeeRow, profileOf, writeInstructions, coordinatorRow, rewriteAllInstructions } from "../services/employees";
+import { getEmployeeRow, profileOf, writeInstructions, coordinatorRow, rewriteAllInstructions, blockedWorkDigest } from "../services/employees";
 import {
   CAPS, addDeliverable, createProposal, createTask, getGoal, getProposal, goalTasks, recordDecision, recordEvent,
-  setProposal, setTask, updateGoalRow, getTask, type Task, type ProposalBody,
+  setProposal, setTask, updateGoalRow, getTask, retryTask, type Task, type ProposalBody,
 } from "../services/ledger";
-import { extractBlocks, type PlanBlock, type ProposalBlock } from "./protocol";
+import { extractBlocks, type PlanBlock, type ProposalBlock, type ResumeBlock } from "./protocol";
 
 type Row = typeof schema.employees.$inferSelect;
 type History = { messages?: Array<RawMessage & { usage?: { input?: number; output?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string }>; sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] } };
@@ -24,7 +24,7 @@ const INSTRUCTIONS_VERSION = "4";
 const now = () => new Date().toISOString();
 const fence = "```";
 
-interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean; lastUpgradeCheckAt?: number }
+interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean; lastUpgradeCheckAt?: number; lastCoordScanAt?: number; blockedDigest?: string }
 const g = globalThis as unknown as { __wfEngine?: EngineState; __wfEngineTimer?: ReturnType<typeof setInterval> };
 export const engineState = (): EngineState => g.__wfEngine ?? { started: false, ticking: false, ticks: 0, lastScanAt: 0, lastSnapshotAt: 0, upgraded: false };
 
@@ -52,8 +52,23 @@ export async function tick(): Promise<void> {
     }
     await settleRunning();
     advanceGoals();
+    // The founder talks to the coordinator directly: read its chat often, so a "resume"
+    // it emits after "that's fixed now" restarts the blocked work within seconds.
+    if (Date.now() - (st.lastCoordScanAt ?? 0) > 15_000) {
+      st.lastCoordScanAt = Date.now();
+      const coord = coordinatorRow();
+      if (coord && coord.status === "ready") await scanSession(coord, coord.mainSessionKey ?? `agent:${coord.runtimeAgentId}:main`, { resume: true }).catch(() => undefined);
+    }
     queueTriage();
     await dispatchQueued();
+    // Keep the coordinator's "Blocked work" list current.
+    const digest = blockedWorkDigest();
+    if (digest !== st.blockedDigest) {
+      const coord = coordinatorRow();
+      if (coord && coord.status === "ready") {
+        await writeInstructions(coord).then(() => { st.blockedDigest = digest; }).catch(() => undefined);
+      } else st.blockedDigest = digest;
+    }
     if (Date.now() - st.lastScanAt > 120_000) {
       st.lastScanAt = Date.now();
       await scanForProposals();
@@ -500,26 +515,72 @@ function setWatermark(key: string, v: number) {
   db().insert(schema.settings).values({ key, valueJson }).onConflictDoUpdate({ target: schema.settings.key, set: { valueJson } }).run();
 }
 
-async function scanSession(r: Row, sessionKey: string) {
+async function scanSession(r: Row, sessionKey: string, opts: { resume?: boolean } = {}) {
   const wmKey = `scan.${sessionKey}`;
   const since = watermark(wmKey);
   const h = await runtime().call<History>("chat.history", { sessionKey, agentId: r.runtimeAgentId, limit: 40, maxChars: 100_000 });
   let max = since;
+  // Who started the turn an assistant message belongs to: the founder (a user message in the
+  // app) or a colleague (an inter-session message). Only the founder can trigger a resume.
+  let trigger: "founder" | "colleague" | "other" = "other";
   for (const m of h.messages ?? []) {
+    if (m.role === "user") trigger = m.provenance?.kind === "inter_session" ? "colleague" : "founder";
     const seq = (m.__openclaw as { seq?: number } | undefined)?.seq ?? 0;
     if (m.role !== "assistant" || seq <= since) continue;
     max = Math.max(max, seq);
     const runId = runIdOf(m);
     if (!runId || db().select().from(schema.tasks).where(eq(schema.tasks.runId, runId)).get()) continue; // task runs are handled by settle()
-    const blocks = extractBlocks(blockText(m.content)).blocks.filter((b): b is ProposalBlock => b.type === "proposal");
+    const all = extractBlocks(blockText(m.content)).blocks;
+    const blocks = all.filter((b): b is ProposalBlock => b.type === "proposal");
     if (blocks.length) ingestProposals(blocks, r, runId, sessionKey);
+    const resumes = all.filter((b): b is ResumeBlock => b.type === "resume");
+    if (resumes.length && opts.resume && trigger === "founder") await applyResume(resumes, r, runId, sessionKey);
   }
   if (max > since) setWatermark(wmKey, max);
 }
 
+/** Re-run blocked tasks the coordinator resumed after the founder said what changed (ledger only). */
+export function resumeTasks(blocks: ResumeBlock[], coord: Row): { done: string[]; refused: string[] } {
+  const done: string[] = [];
+  const refused: string[] = [];
+  const all = db().select().from(schema.tasks).all();
+  const seen = new Set<string>();
+  for (const item of blocks.flatMap((b) => b.tasks).slice(0, 12)) {
+    const id = item.id.replace(/[`\s]/g, "");
+    const matches = all.filter((t) => t.id === id || (id.length >= 8 && t.id.startsWith(id)));
+    if (matches.length !== 1) { refused.push(`${id}: ${matches.length ? "ambiguous id" : "no such task"}`); continue; }
+    const t = matches[0];
+    if (seen.has(t.id)) continue;
+    seen.add(t.id);
+    const who = db().select().from(schema.employees).where(eq(schema.employees.id, t.assigneeId)).get();
+    try {
+      retryTask(t.id, `${coord.name} (asked by the founder)`, item.note, { from: `${coord.name} (${coord.title}), relaying the founder` });
+      done.push(`${t.title} (${who?.name ?? "unknown"})`);
+      recordEvent("task.resumed", "task", t.id, coord.id, `${coord.name} resumed "${t.title}" for ${who?.name ?? "unknown"}: ${item.note}`);
+    } catch (e) {
+      refused.push(`${t.title}: ${e instanceof AppError ? e.message : String(e)}`);
+    }
+  }
+  return { done, refused };
+}
+
+async function applyResume(blocks: ResumeBlock[], coord: Row, runId: string, sessionKey: string) {
+  const { done, refused } = resumeTasks(blocks, coord);
+  const lines = [
+    done.length ? `Restarted ${done.length} task${done.length === 1 ? "" : "s"} with your note:` : "No task was restarted.",
+    ...done.map((d) => `- ${d}`),
+    ...(refused.length ? ["Not restarted:", ...refused.map((d) => `- ${d}`)] : []),
+  ];
+  try {
+    await runtime().call("chat.inject", { sessionKey, agentId: coord.runtimeAgentId, label: "Workforce", message: lines.join("\n") });
+  } catch { /* the ledger and Activity still show it */ }
+  if (done.length) recordEvent("work.resumed", null, null, coord.id, `${coord.name} restarted ${done.length} blocked task(s) (run ${runId})`);
+}
+
 async function scanForProposals() {
   const rows = db().select().from(schema.employees).where(eq(schema.employees.status, "ready")).all();
-  for (const r of rows) await scanSession(r, r.mainSessionKey ?? `agent:${r.runtimeAgentId}:main`).catch(() => undefined);
+  const coordId = coordinatorRow()?.id;
+  for (const r of rows) await scanSession(r, r.mainSessionKey ?? `agent:${r.runtimeAgentId}:main`, { resume: r.id === coordId }).catch(() => undefined);
   const since = watermark("scan.cron");
   const runs = await runtime().call<{ entries?: Array<{ runAtMs?: number; sessionKey?: string; status?: string; jobId?: string }> }>("cron.runs", { scope: "all", limit: 20 });
   let max = since;

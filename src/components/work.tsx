@@ -103,7 +103,7 @@ export function WorkPage() {
       <div className="grid gap-8">
         <section>
           <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold">Needs your decision {decisions > 0 && <span className="rounded-full bg-fg px-1.5 text-[11px] text-bg tabular-nums">{decisions}</span>}</h2>
-          {ib && decisions === 0 && <Empty>Nothing is waiting for you.</Empty>}
+          {ib && decisions === 0 && <Empty>{ib.blocked.length ? "No plans or proposals to decide. The blocked work below still needs you." : "Nothing is waiting for you."}</Empty>}
           <div className="grid gap-3">
             {ib?.plans.map((p) => (
               <article key={p.id} className="flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-surface p-4">
@@ -127,9 +127,9 @@ export function WorkPage() {
         </section>
 
         {ib && ib.blocked.length > 0 && (
-          <section>
-            <h2 className="mb-1 text-sm font-semibold">Blocked on something only you can give</h2>
-            <p className="mb-3 text-xs text-muted">The work went as far as it could. Reply to the person with what they need, or accept the task as it is.</p>
+          <section className="rounded-2xl border border-warn/60 bg-warn/5 p-4">
+            <h2 className="mb-1 flex items-center gap-2 text-sm font-semibold text-warn"><span aria-hidden className="size-2 rounded-full bg-warn" />Blocked on something only you can give <span className="rounded-full bg-warn px-1.5 text-[11px] text-bg tabular-nums">{ib.blocked.length}</span></h2>
+            <p className="mb-3 text-xs text-muted">The work went as far as it could. Open the task to add what is missing and run it again, or tell the Chief of Staff in chat (for example, &quot;access works now&quot;) and they restart it. You can also accept it as it is.</p>
             <ul className="grid gap-2">
               {ib.blocked.map((t) => (
                 <li key={t.id} className="rounded-2xl border border-line bg-surface px-4 py-3">

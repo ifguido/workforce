@@ -98,3 +98,52 @@ describe("goal lifecycle", () => {
     expect(L.getGoal(g.id).status).toBe("cancelled");
   });
 });
+
+describe("coordinator resumes blocked work", () => {
+  it("re-runs the named blocked tasks with the coordinator's note and reports the rest", async () => {
+    const { db, schema } = await import("@/server/db");
+    const { eq } = await import("drizzle-orm");
+    const { blockedWork } = await import("@/server/services/employees");
+    const { g, work } = goalWithWork("Read the repo", ["blocked", "blocked", "done"]);
+    L.setTask(work[0].id, { blockedReason: "No access to the monorepo" });
+    const listed = blockedWork().map((b) => b.id);
+    expect(listed).toEqual(expect.arrayContaining([work[0].id, work[1].id]));
+    expect(listed).not.toContain(work[2].id);
+    const coord = db().select().from(schema.employees).where(eq(schema.employees.id, coordId)).get()!;
+    const r = E.resumeTasks([{ type: "resume", tasks: [
+      { id: work[0].id.slice(0, 8), note: "Computer access works now: read ~/Desktop/weball/weball-monorepo" },
+      { id: work[2].id, note: "x" },
+      { id: "nope-nope-nope", note: "x" },
+    ] }], coord);
+    expect(r.done).toEqual(["w0 (Dana)"]);
+    expect(r.refused).toHaveLength(2);
+    const t = L.getTask(work[0].id);
+    expect(t.status).toBe("queued");
+    expect(t.detail).toContain("New information from Alfred (Chief of Staff), relaying the founder");
+    expect(t.detail).toContain("Computer access works now");
+    expect(L.getTask(work[1].id).status).toBe("blocked");
+    expect(L.getGoal(g.id).status).toBe("active");
+  });
+});
+
+describe("what needs the founder", () => {
+  it("counts a needs-input goal and an active goal with blocked work, once each", async () => {
+    const { db, schema } = await import("@/server/db");
+    const { needsAttention } = await import("@/server/services/nav");
+    const a = goalWithWork("Needs input goal", ["done", "blocked"]);
+    L.setTask(a.work[1].id, { blockedReason: "No access to the repo" });
+    L.updateGoalRow(a.g.id, { status: "needs_input" });
+    const b = goalWithWork("Active with a blocked task", ["running", "blocked", "blocked"]);
+    const items = needsAttention(db().select().from(schema.goals).all(), db().select().from(schema.tasks).all(), db().select().from(schema.proposals).all());
+    const forA = items.filter((i) => i.id === a.g.id);
+    const forB = items.filter((i) => i.id === b.g.id);
+    expect(forA).toHaveLength(1);
+    expect(forA[0]).toMatchObject({ kind: "input", href: `/work/${a.g.id}`, why: "1 task blocked: No access to the repo" });
+    expect(forB).toHaveLength(1);
+    expect(forB[0].why).toBe("2 tasks blocked");
+    L.updateGoalRow(a.g.id, { status: "cancelled" });
+    const after = needsAttention(db().select().from(schema.goals).all(), db().select().from(schema.tasks).all(), db().select().from(schema.proposals).all());
+    expect(after.some((i) => i.id === a.g.id)).toBe(false);
+  });
+});
+

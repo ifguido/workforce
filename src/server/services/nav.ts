@@ -12,15 +12,13 @@ export function navState() {
   const goals = db().select().from(schema.goals).all();
   const proposals = db().select().from(schema.proposals).all();
   const liveGoals = new Set(goals.filter((g) => ["planning", "awaiting_approval", "active", "reviewing", "paused", "needs_input"].includes(g.status)).map((g) => g.id));
-  const needsYou =
-    goals.filter((g) => g.status === "awaiting_approval").length +
-    proposals.filter((p) => p.status === "awaiting_founder").length +
-    tasks.filter((t) => (t.status === "needs_review" || t.status === "failed") && t.goalId && liveGoals.has(t.goalId)).length;
+  const attention = needsAttention(goals, tasks, proposals);
   const coord = coordinatorRow();
   return {
     company: { name: company.profile.name, exists: company.exists, goals: company.profile.goals },
     coordinatorId: coord?.id ?? null,
-    needsYou,
+    needsYou: attention.length,
+    attention: attention.slice(0, 5),
     activeGoals: liveGoals.size,
     employees: rows.map((r) => ({
       id: r.id, orgKey: keyOf(r), name: r.name, title: r.title, status: r.status, department: r.department, departmentName: departmentName(r.department) ?? null,
@@ -29,6 +27,34 @@ export function navState() {
   };
 }
 export type NavState = ReturnType<typeof navState>;
+
+const LIVE = ["planning", "awaiting_approval", "active", "reviewing", "paused", "needs_input"];
+const short = (t: string | null | undefined, n = 90) => {
+  const x = (t ?? "").replace(/\s+/g, " ").trim();
+  return x.length > n ? `${x.slice(0, n - 1)}…` : x;
+};
+
+/** Everything waiting for the founder, one entry per decision (a goal with stuck work counts once). */
+export function needsAttention(
+  goals: Array<typeof schema.goals.$inferSelect>,
+  tasks: Array<typeof schema.tasks.$inferSelect>,
+  proposals: Array<typeof schema.proposals.$inferSelect>,
+) {
+  type Item = { kind: "plan" | "proposal" | "input" | "review"; id: string; title: string; why: string; href: string; at: string };
+  const out: Item[] = [];
+  for (const g of goals.filter((x) => x.status === "awaiting_approval")) out.push({ kind: "plan", id: g.id, title: g.title, why: "Plan waiting for your approval", href: `/work/${g.id}`, at: g.updatedAt });
+  for (const p of proposals.filter((x) => x.status === "awaiting_founder")) out.push({ kind: "proposal", id: p.id, title: p.title, why: "Proposal waiting for your decision", href: `/work?proposal=${p.id}`, at: p.createdAt });
+  for (const g of goals.filter((x) => LIVE.includes(x.status) && x.status !== "awaiting_approval")) {
+    const stuck = tasks.filter((t) => t.goalId === g.id && t.kind !== "plan" && ["blocked", "needs_review", "failed"].includes(t.status));
+    if (!stuck.length && g.status !== "needs_input") continue;
+    const blocked = stuck.filter((t) => t.status === "blocked");
+    const why = stuck.length
+      ? `${stuck.length} task${stuck.length === 1 ? "" : "s"} ${blocked.length === stuck.length ? "blocked" : "need you"}${stuck[0].blockedReason ? `: ${short(stuck[0].blockedReason)}` : ""}`
+      : "Needs your input to finish";
+    out.push({ kind: blocked.length || g.status === "needs_input" ? "input" : "review", id: g.id, title: g.title, why, href: `/work/${g.id}`, at: g.updatedAt });
+  }
+  return out.sort((a, b) => b.at.localeCompare(a.at));
+}
 
 /** What is waiting for the founder, and what is moving. Local ledger only. */
 export function inbox() {

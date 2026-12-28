@@ -1,7 +1,7 @@
 "use client";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { apiFetch, usePoll } from "../client-api";
 import { Avatar, cx } from "../ui";
 import { Logo } from "./brand";
@@ -16,9 +16,39 @@ function Item({ href, icon, label, badge, collapsed, onNavigate }: { href: strin
       className={cx("flex h-9 items-center gap-3 rounded-full px-3 text-sm transition-colors", active ? "bg-raised font-medium text-fg" : "text-muted hover:bg-raised/60 hover:text-fg", collapsed && "justify-center px-0")}>
       <span className="shrink-0">{icon}</span>
       {!collapsed && <span className="truncate">{label}</span>}
-      {!collapsed && badge ? <span className="ml-auto rounded-full bg-fg px-1.5 text-[11px] font-semibold text-bg tabular-nums">{badge}</span> : null}
-      {collapsed && badge ? <span className="absolute ml-5 -mt-5 size-2 rounded-full bg-fg" /> : null}
+      {!collapsed && badge ? <span className="ml-auto rounded-full bg-warn px-1.5 text-[11px] font-semibold text-bg tabular-nums" aria-label={`${badge} need you`}>{badge}</span> : null}
+      {collapsed && badge ? <span className="absolute ml-5 -mt-5 size-2 rounded-full bg-warn" /> : null}
     </Link>
+  );
+}
+
+/** What is waiting for the founder, always visible at the top of the sidebar. */
+function NeedsYou({ nav, collapsed, onNavigate }: { nav: NavState; collapsed: boolean; onNavigate: () => void }) {
+  if (!nav.needsYou) return null;
+  if (collapsed) {
+    return (
+      <Link href="/work" onClick={onNavigate} title={`${nav.needsYou} need you`}
+        className="mx-auto mb-2 flex size-9 items-center justify-center rounded-full bg-warn text-xs font-semibold text-bg tabular-nums">{nav.needsYou}</Link>
+    );
+  }
+  return (
+    <section aria-label="Needs you" className="mx-3 mb-3 rounded-2xl border border-warn/60 bg-warn/10 p-2">
+      <Link href="/work" onClick={onNavigate} className="flex items-center gap-2 px-2 pt-0.5 pb-1 text-xs font-semibold text-warn">
+        <span aria-hidden className="size-2 rounded-full bg-warn" />
+        {nav.needsYou === 1 ? "1 thing needs you" : `${nav.needsYou} things need you`}
+      </Link>
+      <ul className="grid gap-0.5">
+        {nav.attention.map((a) => (
+          <li key={`${a.kind}-${a.id}`}>
+            <Link href={a.href} onClick={onNavigate} className="block rounded-xl px-2 py-1.5 hover:bg-raised">
+              <span className="block truncate text-sm font-medium text-fg">{a.title}</span>
+              <span className="line-clamp-2 text-xs text-muted">{a.why}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {nav.needsYou > nav.attention.length && <Link href="/work" onClick={onNavigate} className="block px-2 pt-1 text-xs text-muted underline underline-offset-4">See all {nav.needsYou}</Link>}
+    </section>
   );
 }
 
@@ -37,6 +67,20 @@ export function Sidebar({ initial, children }: { initial: NavState; children: Re
   const path = usePathname();
   const toggle = () => { localStorage.setItem("wf.sidebar", collapsed ? "open" : "collapsed"); window.dispatchEvent(new Event("wf-sidebar")); };
   const close = () => setOpen(false);
+  // The tab title carries the count too, so it shows even when Workforce is in the background.
+  // Next sets the title after navigation and streamed metadata, so re-apply it whenever it changes.
+  useEffect(() => {
+    const n = nav.needsYou;
+    const apply = () => {
+      const base = document.title.replace(/^\(\d+\) /, "");
+      const want = n ? `(${n}) ${base}` : base;
+      if (document.title !== want) document.title = want;
+    };
+    apply();
+    const obs = new MutationObserver(apply);
+    obs.observe(document.head, { subtree: true, childList: true, characterData: true });
+    return () => obs.disconnect();
+  }, [nav.needsYou]);
 
   const groups = new Map<string, NavState["employees"]>();
   for (const e of nav.employees) {
@@ -58,6 +102,7 @@ export function Sidebar({ initial, children }: { initial: NavState; children: Re
           <IconPlus size={16} />{!isCollapsed && "New request"}
         </Link>
       </div>
+      <NeedsYou nav={nav} collapsed={isCollapsed} onNavigate={close} />
       <nav aria-label="Main" className="grid gap-0.5 px-3">
         <Item href="/" icon={<IconHome />} label="Home" collapsed={isCollapsed} onNavigate={close} />
         <Item href="/work" icon={<IconWork />} label="Work" badge={nav.needsYou} collapsed={isCollapsed} onNavigate={close} />
@@ -114,7 +159,7 @@ export function Sidebar({ initial, children }: { initial: NavState; children: Re
         <div className="sticky top-0 z-30 flex h-12 items-center gap-3 border-b border-line bg-bg/90 px-3 backdrop-blur md:hidden">
           <button onClick={() => setOpen(true)} className="rounded-full p-2 text-muted hover:bg-raised hover:text-fg" aria-label="Open navigation"><IconMenu /></button>
           <Link href="/" className="flex items-center gap-2 text-sm font-semibold"><Logo size={18} />Workforce</Link>
-          {nav.needsYou > 0 && <Link href="/work" className="ml-auto rounded-full bg-fg px-2 py-0.5 text-xs font-semibold text-bg">{nav.needsYou} need you</Link>}
+          {nav.needsYou > 0 && <Link href="/work" className="ml-auto rounded-full bg-warn px-2 py-0.5 text-xs font-semibold text-bg">{nav.needsYou} need you</Link>}
         </div>
         {children}
       </div>

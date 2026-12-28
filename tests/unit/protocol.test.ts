@@ -36,3 +36,27 @@ describe("work protocol", () => {
     expect(block).toContain("`nora`");
   });
 });
+
+describe("resume block", () => {
+  const F = "```";
+  it("parses a coordinator resume block", () => {
+    const r = extractBlocks(`Done.\n${F}workforce\n{"type":"resume","tasks":[{"id":"abc12345","note":"Access works now"}]}\n${F}`);
+    expect(r.errors).toEqual([]);
+    expect(r.blocks).toEqual([{ type: "resume", tasks: [{ id: "abc12345", note: "Access works now" }] }]);
+  });
+  it("rejects a resume without a note", () => {
+    const r = extractBlocks(`${F}workforce\n{"type":"resume","tasks":[{"id":"abc12345"}]}\n${F}`);
+    expect(r.blocks).toEqual([]);
+    expect(r.errors).toHaveLength(1);
+  });
+  it("only the coordinator's instructions list blocked work and explain resuming", () => {
+    const base = { name: "Alfred", title: "Chief of Staff", mission: "m", colleagues: [] };
+    const coord = renderManagedBlock({ ...base, coordinator: true, roster: [], blocked: [{ id: "t1", title: "Map the repo", assignee: "Emma", reason: "no access", status: "blocked", attempts: 1, maxAttempts: 3 }] });
+    expect(coord).toContain("## Blocked work");
+    expect(coord).toContain("`t1` — Map the repo · Emma · blocked: no access (attempt 1 of 3)");
+    expect(coord).toContain('"type":"resume"');
+    expect(renderManagedBlock({ ...base, coordinator: true, roster: [] })).toContain("Nothing is blocked right now.");
+    expect(renderManagedBlock(base)).not.toContain("Blocked work");
+  });
+});
+

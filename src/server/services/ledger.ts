@@ -18,7 +18,8 @@ export type Deliverable = typeof schema.deliverables.$inferSelect;
 export type Decision = typeof schema.decisions.$inferSelect;
 export type WorkEvent = typeof schema.events.$inferSelect;
 
-export const CAPS = { tasksPerGoal: 12, planTasks: 6, attempts: 3, proposalsPerRun: 2, runningGlobal: 2, taskTimeoutMs: 12 * 60_000 } as const;
+import { CAPS } from "./caps";
+export { CAPS };
 export const OPEN_TASK = ["proposed", "queued", "running"] as const;
 
 export function recordEvent(type: string, subjectType: string | null, subjectId: string | null, employeeId: string | null, message: string) {
@@ -137,11 +138,11 @@ export function listTasks(filter: { status?: string[]; assigneeId?: string; limi
 }
 
 /** Run a finished task again, optionally with new information from the founder appended to its brief. */
-export function retryTask(id: string, actor = "founder", note?: string): Task {
+export function retryTask(id: string, actor = "founder", note?: string, opts: { from?: string } = {}): Task {
   const t = getTask(id);
   if (!["failed", "blocked", "needs_review", "cancelled"].includes(t.status)) throw errors.conflict(`Task is ${t.status}`);
   if (t.attempts >= CAPS.attempts) throw errors.policy(`This task already ran ${t.attempts} times`);
-  const detail = note ? `${t.detail}\n\nNew information from the founder (attempt ${t.attempts + 1}):\n${note}` : t.detail;
+  const detail = note ? `${t.detail}\n\nNew information from ${opts.from ?? "the founder"} (attempt ${t.attempts + 1}):\n${note}` : t.detail;
   setTask(id, { status: "queued", blockedReason: null, runId: null, detail });
   if (t.goalId) {
     const g = getGoal(t.goalId);

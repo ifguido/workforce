@@ -6,6 +6,7 @@ export const START = "<!-- workforce:managed:start -->";
 export const END = "<!-- workforce:managed:end -->";
 
 export interface Colleague { runtimeAgentId: string; name: string; title: string; department?: string }
+export interface BlockedTask { id: string; title: string; assignee: string; goal?: string; reason?: string; status: string; attempts: number; maxAttempts: number }
 export interface BlockInput {
   name: string;
   title: string;
@@ -22,6 +23,8 @@ export interface BlockInput {
   coordinator?: boolean;
   roster?: Colleague[];
   opsSnapshot?: string;
+  /** Coordinator only: tasks that stopped and can be re-run (live from the Workforce ledger). */
+  blocked?: BlockedTask[];
   /** Set when computer access is on: `exec` runs on this paired node host. */
   computer?: { nodeName: string; platform?: string };
 }
@@ -109,6 +112,16 @@ export function renderManagedBlock(e: BlockInput): string {
       '{"type":"triage","proposal":"<id>","priority":"high|medium|low","recommendation":"approve|reject|clarify","rationale":"<one or two sentences>"}',
       fence,
       "When asked to review a finished goal, summarize the results for the founder (what was delivered, what is still unknown, recommended next step) and end with a deliverable block.",
+      "",
+      "## Blocked work (live from Workforce)",
+      ...(e.blocked?.length
+        ? e.blocked.map((b) => `- \`${b.id}\` — ${b.title} · ${b.assignee}${b.goal ? ` · goal: ${b.goal}` : ""} · ${b.status}${b.reason ? `: ${b.reason}` : ""} (attempt ${b.attempts} of ${b.maxAttempts})`)
+        : ["Nothing is blocked right now."]),
+      "When the founder tells you something that unblocks any of these (an access or tool now works, information or a decision is provided), do not stop at confirming it. In that same reply, resume every affected task with one resume block. Each note tells the colleague what changed and what to try again:",
+      `${fence}workforce`,
+      '{"type":"resume","tasks":[{"id":"<task id from the list>","note":"<what changed and what to retry>"}]}',
+      fence,
+      "Workforce re-runs those tasks with your note (the assignee receives it) and confirms here which ones restarted. Only resume tasks from the list above. If a task still needs something the founder has not given, say exactly what is missing instead of resuming it. A task that used all its attempts cannot be resumed; tell the founder.",
     );
     if (e.roster?.length) L.push("", "Roster:", ...e.roster.map((x) => `- \`${x.runtimeAgentId}\` — ${x.name}, ${x.title}${x.department ? ` (${x.department})` : ""}`));
   }
