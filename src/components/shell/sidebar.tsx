@@ -5,7 +5,7 @@ import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react
 import { apiFetch, usePoll } from "../client-api";
 import { Avatar, cx } from "../ui";
 import { Logo } from "./brand";
-import { IconActivity, IconChart, IconClock, IconHome, IconLogout, IconMenu, IconOrg, IconPanel, IconPlus, IconSettings, IconWork } from "./icons";
+import { IconActivity, IconChart, IconChevron, IconClock, IconHome, IconLogout, IconMenu, IconOrg, IconPanel, IconPlus, IconSettings, IconWork } from "./icons";
 import type { NavState } from "@/server/services/nav";
 
 function Item({ href, icon, label, badge, collapsed, onNavigate }: { href: string; icon: ReactNode; label: string; badge?: number; collapsed: boolean; onNavigate: () => void }) {
@@ -63,7 +63,7 @@ function Coordinator({ nav, collapsed, onNavigate }: { nav: NavState; collapsed:
         <>
           <div className="flex items-center gap-1.5 px-2 pt-1.5 pb-0.5 text-xs font-semibold text-warn"><span aria-hidden className="size-1.5 rounded-full bg-warn" />{label}</div>
           <ul className="grid gap-0.5">
-            {nav.attention.map((a) => (
+            {nav.attention.slice(0, 3).map((a) => (
               <li key={`${a.kind}-${a.id}`}>
                 <Link href={a.open} onClick={onNavigate} className="block rounded-xl px-2 py-1.5 hover:bg-raised">
                   <span className="block truncate text-sm font-medium text-fg">{a.title}</span>
@@ -72,7 +72,7 @@ function Coordinator({ nav, collapsed, onNavigate }: { nav: NavState; collapsed:
               </li>
             ))}
           </ul>
-          {n > nav.attention.length && <Link href="/work" onClick={onNavigate} className="block px-2 pt-0.5 text-xs text-muted underline underline-offset-4">See all {n}</Link>}
+          {n > Math.min(3, nav.attention.length) && <Link href="/work" onClick={onNavigate} className="block px-2 pt-0.5 text-xs text-muted underline underline-offset-4">See all {n}</Link>}
           <Link href={href} onClick={onNavigate} className="mt-1 flex h-8 items-center justify-center rounded-full bg-fg text-xs font-medium text-bg">Talk to {c.name}</Link>
         </>
       )}
@@ -94,6 +94,8 @@ export function Sidebar({ initial, children }: { initial: NavState; children: Re
   const router = useRouter();
   const path = usePathname();
   const toggle = () => { localStorage.setItem("wf.sidebar", collapsed ? "open" : "collapsed"); window.dispatchEvent(new Event("wf-sidebar")); };
+  const menuOpen = useSyncExternalStore(subscribeSidebar, () => localStorage.getItem("wf.menu") === "open", () => false);
+  const toggleMenu = () => { localStorage.setItem("wf.menu", menuOpen ? "closed" : "open"); window.dispatchEvent(new Event("wf-sidebar")); };
   const close = () => setOpen(false);
   // The tab title carries the count too, so it shows even when Workforce is in the background.
   // Next sets the title after navigation and streamed metadata, so re-apply it whenever it changes.
@@ -132,16 +134,38 @@ export function Sidebar({ initial, children }: { initial: NavState; children: Re
           <IconPlus size={16} />{!isCollapsed && "New request"}
         </Link>
       </div>
+      {/* One scroll area: the Chief of Staff, the menu and the team. */}
+      <div className="scroll-thin min-h-0 flex-1 overflow-y-auto pb-3">
       <Coordinator nav={nav} collapsed={isCollapsed} onNavigate={close} />
-      <nav aria-label="Main" className="grid gap-0.5 px-3">
-        <Item href="/" icon={<IconHome />} label="Home" collapsed={isCollapsed} onNavigate={close} />
-        <Item href="/work" icon={<IconWork />} label="Work" badge={nav.needsYou} collapsed={isCollapsed} onNavigate={close} />
-        <Item href="/company" icon={<IconOrg />} label="Company" collapsed={isCollapsed} onNavigate={close} />
-        <Item href="/dashboard" icon={<IconChart />} label="Dashboard" collapsed={isCollapsed} onNavigate={close} />
-        <Item href="/jobs" icon={<IconClock />} label="Jobs" collapsed={isCollapsed} onNavigate={close} />
-        <Item href="/activity" icon={<IconActivity />} label="Activity" collapsed={isCollapsed} onNavigate={close} />
-      </nav>
-      <div className="scroll-thin mt-4 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
+      {isCollapsed ? (
+        <nav aria-label="Main" className="grid gap-0.5 px-3">
+          <Item href="/" icon={<IconHome />} label="Home" collapsed onNavigate={close} />
+          <Item href="/work" icon={<IconWork />} label="Work" collapsed onNavigate={close} />
+          <Item href="/company" icon={<IconOrg />} label="Company" collapsed onNavigate={close} />
+          <Item href="/dashboard" icon={<IconChart />} label="Dashboard" collapsed onNavigate={close} />
+          <Item href="/jobs" icon={<IconClock />} label="Jobs" collapsed onNavigate={close} />
+          <Item href="/activity" icon={<IconActivity />} label="Activity" collapsed onNavigate={close} />
+        </nav>
+      ) : (
+        <nav aria-label="Main" className="px-3">
+          <button onClick={toggleMenu} aria-expanded={menuOpen}
+            className="flex h-9 w-full items-center gap-3 rounded-full px-3 text-sm text-muted hover:bg-raised/60 hover:text-fg">
+            <IconMenu /><span>Workspace</span>
+            <span className={cx("ml-auto transition-transform", menuOpen ? "" : "-rotate-90")}><IconChevron size={14} /></span>
+          </button>
+          {menuOpen && (
+            <div className="mt-0.5 grid gap-0.5 pl-3">
+              <Item href="/" icon={<IconHome />} label="Home" collapsed={false} onNavigate={close} />
+              <Item href="/work" icon={<IconWork />} label="Work" collapsed={false} onNavigate={close} />
+              <Item href="/company" icon={<IconOrg />} label="Company" collapsed={false} onNavigate={close} />
+              <Item href="/dashboard" icon={<IconChart />} label="Dashboard" collapsed={false} onNavigate={close} />
+              <Item href="/jobs" icon={<IconClock />} label="Jobs" collapsed={false} onNavigate={close} />
+              <Item href="/activity" icon={<IconActivity />} label="Activity" collapsed={false} onNavigate={close} />
+            </div>
+          )}
+        </nav>
+      )}
+      <div className="mt-4 px-3">
         {!isCollapsed && team.length > 0 && <div className="px-3 pb-1 text-[11px] font-medium tracking-wide text-faint uppercase">Team</div>}
         {[...groups.entries()].map(([dept, people]) => (
           <div key={dept} className="mb-2">
@@ -162,6 +186,7 @@ export function Sidebar({ initial, children }: { initial: NavState; children: Re
           </div>
         ))}
         {nav.employees.length === 0 && !isCollapsed && <p className="px-3 text-xs text-faint">No employees yet.</p>}
+      </div>
       </div>
       <div className={cx("flex items-center gap-1 border-t border-line p-3", isCollapsed && "flex-col")}>
         {isCollapsed && <button onClick={toggle} className="rounded-full p-2 text-muted hover:bg-raised hover:text-fg" aria-label="Expand sidebar"><IconPanel /></button>}

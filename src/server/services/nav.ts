@@ -4,6 +4,7 @@ import { db, schema } from "../db";
 import { getCompany, departmentName } from "./company";
 import { coordinatorRow } from "./employees";
 import { keyOf } from "./org";
+import { proposalSource } from "./ledger";
 
 export function navState() {
   const company = getCompany();
@@ -78,7 +79,8 @@ export function inbox() {
     proposals: proposals.filter((p) => p.status === "awaiting_founder").map((p) => {
       const triage = p.triageJson ? (JSON.parse(p.triageJson) as { recommendation?: string; rationale?: string; priority?: string }) : null;
       const body = JSON.parse(p.bodyJson) as { problem?: string; why?: string; impact?: string; needs?: Array<{ from: string; what: string }>; validation?: string };
-      return { id: p.id, title: p.title, kind: p.kind, priority: p.priority, author: name(p.authorId), body, triage, createdAt: p.createdAt };
+      const who = rows.find((r) => r.id === p.authorId);
+      return { id: p.id, title: p.title, kind: p.kind, priority: p.priority, author: name(p.authorId), authorTitle: who?.title ?? null, body, triage, createdAt: p.createdAt, source: proposalSource(p) };
     }),
     review: tasks.filter((t) => (t.status === "needs_review" || t.status === "failed") && t.goalId && liveIds.has(t.goalId))
       .map((t) => ({ id: t.id, goalId: t.goalId, title: t.title, status: t.status, assignee: name(t.assigneeId), reason: t.blockedReason })),

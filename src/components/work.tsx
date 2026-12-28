@@ -24,55 +24,117 @@ function useAction() {
   return { busy, error, run };
 }
 
-export function ProposalCard({ p, author, onDone, highlight }: { p: Proposal | Inbox["proposals"][number]; author: string; onDone: () => void; highlight?: boolean }) {
+type Source = { taskId: string; taskTitle: string; goalId: string | null } | null;
+
+const KIND_VERB: Record<string, string> = {
+  issue: "found a problem",
+  initiative: "proposes an initiative",
+  feature_request: "asks for a feature",
+  recommendation: "has advice",
+};
+const RECOMMENDS: Record<string, string> = { approve: "recommends approving", reject: "recommends rejecting", clarify: "wants more detail first" };
+
+/** The full report an employee wrote, readable in place. */
+export function ReportViewer({ taskId, author, onClose }: { taskId: string; author: string; onClose: () => void }) {
+  const { data, error } = usePoll<{ task: { title: string; goalId: string | null; status: string }; deliverables: Array<{ id: string; contentMd: string }> }>(`/api/tasks/${taskId}`, 60_000);
+  const doc = data?.deliverables[0];
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onClose]);
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end" role="dialog" aria-modal="true" aria-label={`${author}'s report`}>
+      <button className="absolute inset-0 bg-black/60" aria-label="Close" onClick={onClose} />
+      <div className="relative flex h-full w-full max-w-[760px] flex-col border-l border-line bg-bg shadow-2xl">
+        <header className="flex items-start gap-3 border-b border-line px-5 py-4">
+          <Avatar name={author} size={32} />
+          <div className="min-w-0 flex-1">
+            <div className="text-xs text-muted">{author}&apos;s report</div>
+            <h2 className="truncate font-semibold">{data?.task.title ?? "Loading…"}</h2>
+          </div>
+          {data?.task.goalId && <Link href={`/work/${data.task.goalId}#task-${taskId}`} className="text-xs text-muted underline underline-offset-4 hover:text-fg">Open in the goal</Link>}
+          <button onClick={onClose} className="rounded-full px-2 text-lg leading-none text-muted hover:text-fg" aria-label="Close">×</button>
+        </header>
+        <div className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <ErrorNote error={error} />
+          {doc ? <Markdown text={doc.contentMd} /> : data && <Empty>{author} did not write a report for this task.</Empty>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ProposalCard({ p, author, onDone, highlight, coordinator }: {
+  p: Proposal | Inbox["proposals"][number]; author: string; onDone: () => void; highlight?: boolean; coordinator?: { id: string; name: string } | null;
+}) {
   const { busy, error, run } = useAction();
   const [note, setNote] = useState("");
   const [rejecting, setRejecting] = useState(false);
+  const [reading, setReading] = useState(false);
   const body = "body" in p ? p.body : {};
   const triage = p.triage;
+  const source = ("source" in p ? p.source : null) as Source;
+  const authorTitle = "authorTitle" in p ? p.authorTitle : null;
   const awaiting = !("status" in p) || p.status === "awaiting_founder";
+  const first = author.split(" ")[0];
+  const hasDetails = Boolean(body.why || body.impact || body.validation || body.needs?.length);
   const decide = (decision: "approve" | "reject") => run(decision, () => apiFetch(`/api/proposals/${p.id}/decision`, { method: "POST", body: { decision, note: note.trim() || undefined } }), onDone);
+  const ask = coordinator ? `/employees/${coordinator.id}?draft=${encodeURIComponent(`About ${first}'s proposal "${p.title}": `)}` : null;
   return (
     <article id={`proposal-${p.id}`} className={cx("rounded-2xl border bg-surface p-4", highlight ? "border-fg" : "border-line")}>
-      <header className="flex flex-wrap items-center gap-2">
-        <span className="rounded-full bg-raised px-2 py-0.5 text-[11px] font-medium">{humanStatus(p.kind)}</span>
-        {p.priority && <span className="text-[11px] text-muted">{p.priority} priority</span>}
+      <header className="flex flex-wrap items-center gap-2.5">
+        <Avatar name={author} size={28} />
+        <div className="min-w-0 flex-1 text-sm">
+          <span className="font-semibold">{author}</span> <span className="text-muted">{KIND_VERB[p.kind] ?? "has a proposal"}</span>
+          <div className="text-xs text-faint">{authorTitle ? `${authorTitle} · ` : ""}{fmtAgo(p.createdAt)}</div>
+        </div>
+        {p.priority === "high" && <Badge tone="warn">high priority</Badge>}
+        {p.priority && p.priority !== "high" && <span className="text-[11px] text-muted">{p.priority} priority</span>}
         {"status" in p && <Badge tone={statusTone(p.status)}>{humanStatus(p.status)}</Badge>}
-        <span className="ml-auto text-xs text-faint">from {author} · {fmtAgo(p.createdAt)}</span>
       </header>
-      <h3 className="mt-2 font-semibold">{p.title}</h3>
+      <h3 className="mt-3 text-[15px] font-semibold">{p.title}</h3>
       {body.problem && <p className="mt-1 text-sm text-muted">{body.problem}</p>}
-      {(body.why || body.impact) && (
-        <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
-          {body.why && <div><dt className="text-xs text-faint">Why now</dt><dd>{body.why}</dd></div>}
-          {body.impact && <div><dt className="text-xs text-faint">Expected impact</dt><dd>{body.impact}</dd></div>}
-        </dl>
+      {source && (
+        <button onClick={() => setReading(true)}
+          className="mt-3 flex w-full items-center gap-3 rounded-xl border border-line bg-bg px-3 py-2.5 text-left hover:border-muted">
+          <span aria-hidden className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-raised text-xs font-semibold text-muted">DOC</span>
+          <span className="min-w-0 flex-1">
+            <span className="block text-sm font-medium">Read {first}&apos;s report</span>
+            <span className="block truncate text-xs text-muted">{source.taskTitle}: what {first} found, with the evidence</span>
+          </span>
+          <span className="text-xs text-muted">Open</span>
+        </button>
       )}
-      {body.needs && body.needs.length > 0 && (
-        <div className="mt-3 text-sm"><div className="text-xs text-faint">Needs</div>
-          <ul className="mt-1 grid gap-1">{body.needs.map((n, i) => <li key={i}><span className="font-medium">{n.from}:</span> <span className="text-muted">{n.what}</span></li>)}</ul>
-        </div>
-      )}
-      {body.validation && <p className="mt-3 text-sm"><span className="text-xs text-faint">How we will know it worked </span><br />{body.validation}</p>}
       {triage?.recommendation && (
-        <div className="mt-3 rounded-xl bg-bg px-3 py-2 text-sm">
-          <span className="text-xs text-faint">Chief of Staff recommends </span><span className="font-medium">{triage.recommendation}</span>
-          {triage.rationale && <p className="mt-0.5 text-muted">{triage.rationale}</p>}
-        </div>
+        <p className="mt-3 text-sm"><span className="font-medium">{coordinator?.name ?? "Chief of Staff"} {RECOMMENDS[triage.recommendation] ?? triage.recommendation}.</span>{triage.rationale && <span className="text-muted"> {triage.rationale}</span>}</p>
+      )}
+      {hasDetails && (
+        <details className="group mt-3 text-sm">
+          <summary className="cursor-pointer list-none text-xs text-muted select-none hover:text-fg"><span className="group-open:hidden">Show details</span><span className="hidden group-open:inline">Hide details</span></summary>
+          <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+            {body.why && <div><dt className="text-xs text-faint">Why it matters</dt><dd>{body.why}</dd></div>}
+            {body.impact && <div><dt className="text-xs text-faint">Expected impact</dt><dd>{body.impact}</dd></div>}
+            {body.needs && body.needs.length > 0 && <div className="sm:col-span-2"><dt className="text-xs text-faint">Who needs to do what</dt><dd><ul className="grid gap-1">{body.needs.map((n, i) => <li key={i}><span className="font-medium">{n.from}:</span> <span className="text-muted">{n.what}</span></li>)}</ul></dd></div>}
+            {body.validation && <div className="sm:col-span-2"><dt className="text-xs text-faint">How we will know it worked</dt><dd>{body.validation}</dd></div>}
+          </dl>
+        </details>
       )}
       {awaiting && (
         <div className="mt-4 grid gap-2">
           {rejecting && <Textarea rows={2} placeholder="Why not? (optional, the author sees it)" value={note} onChange={(e) => setNote(e.target.value)} maxLength={2000} />}
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button variant="primary" size="sm" disabled={busy !== null} onClick={() => decide("approve")}>{busy === "approve" ? "Approving…" : "Approve · becomes a goal"}</Button>
             {rejecting
               ? <Button size="sm" variant="danger" disabled={busy !== null} onClick={() => decide("reject")}>Reject</Button>
               : <Button size="sm" variant="ghost" onClick={() => setRejecting(true)}>Reject…</Button>}
+            {ask && <Link href={ask} className="ml-auto text-sm text-muted underline underline-offset-4 hover:text-fg">Ask {coordinator!.name} about it</Link>}
           </div>
         </div>
       )}
       {"goalId" in p && p.goalId && <Link className="mt-3 inline-block text-xs underline underline-offset-4" href={`/work/${p.goalId}`}>Open the goal</Link>}
       <div className="mt-2"><ErrorNote error={error} /></div>
+      {reading && source && <ReportViewer taskId={source.taskId} author={author} onClose={() => setReading(false)} />}
     </article>
   );
 }
@@ -114,7 +176,7 @@ export function WorkPage() {
                 <Button size="sm" variant="primary" disabled={busy !== null} onClick={() => run(p.id, () => apiFetch(`/api/goals/${p.id}/actions`, { method: "POST", body: { action: "approve" } }), refresh)}>Approve</Button>
               </article>
             ))}
-            {ib?.proposals.map((p) => <ProposalCard key={p.id} p={p} author={p.author} onDone={refresh} highlight={focus === p.id} />)}
+            {ib?.proposals.map((p) => <ProposalCard key={p.id} p={p} author={p.author} onDone={refresh} highlight={focus === p.id} coordinator={nav.data?.coordinator} />)}
             {ib?.review.map((t) => (
               <article key={t.id} className="flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-surface p-4">
                 <Badge tone="err">{humanStatus(t.status)}</Badge>

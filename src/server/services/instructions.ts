@@ -121,6 +121,7 @@ export function renderManagedBlock(e: BlockInput): string {
       `${fence}workforce`,
       '{"type":"resume","tasks":[{"id":"<task id from the list>","note":"<what changed and what to retry>"}]}',
       fence,
+      "Resume every task the founder's answer unblocks in that one block, including tasks that were waiting on others: Workforce runs them in dependency order, so a task waits for the ones it depends on. Do not resume one now and leave the rest for later.",
       "Workforce re-runs those tasks with your note (the assignee receives it) and confirms here which ones restarted. Only resume tasks from the list above. If a task still needs something the founder has not given, say exactly what is missing instead of resuming it. A task that used all its attempts cannot be resumed; tell the founder.",
     );
     if (e.roster?.length) L.push("", "Roster:", ...e.roster.map((x) => `- \`${x.runtimeAgentId}\` — ${x.name}, ${x.title}${x.department ? ` (${x.department})` : ""}`));

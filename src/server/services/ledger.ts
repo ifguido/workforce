@@ -187,6 +187,15 @@ export function listProposals(): Proposal[] {
   return db().select().from(schema.proposals).orderBy(desc(schema.proposals.createdAt)).all();
 }
 
+/** The report a proposal came from: the deliverable of the task run that raised it, if any. */
+export function proposalSource(p: Pick<Proposal, "sourceRunId" | "sourceSessionKey">): { taskId: string; taskTitle: string; goalId: string | null } | null {
+  if (!p.sourceRunId) return null;
+  const d = db().select().from(schema.deliverables).where(eq(schema.deliverables.runId, p.sourceRunId)).all().pop();
+  if (!d?.taskId) return null;
+  const t = db().select().from(schema.tasks).where(eq(schema.tasks.id, d.taskId)).get();
+  return t ? { taskId: t.id, taskTitle: t.title, goalId: t.goalId } : null;
+}
+
 export interface ProposalBody { problem: string; why?: string; impact?: string; needs: Array<{ from: string; what: string }>; validation?: string }
 
 /** Idempotent on sourceKey (runId + block index). Returns null when it already exists or caps hit. */

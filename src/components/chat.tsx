@@ -54,6 +54,14 @@ export function Chat({ employee, colleagues }: { employee: Employee; colleagues:
   const input = useRef<HTMLTextAreaElement>(null);
   const active = Boolean(data?.active);
   const nameOf = (agentId: string) => colleagues.find((c) => c.runtimeAgentId === agentId)?.name ?? agentId;
+  // "Ask … about it" links open the chat with the start of a message ready to finish.
+  useEffect(() => {
+    const draft = new URLSearchParams(window.location.search).get("draft");
+    if (!draft) return;
+    setText((t) => t || draft.slice(0, 2000));
+    window.history.replaceState(null, "", window.location.pathname);
+    requestAnimationFrame(() => { const el = input.current; if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); } });
+  }, []);
   // In the coordinator's chat, what is waiting for the founder stays in view above the composer.
   const nav = usePoll<NavState>("/api/nav", 8000);
   const waiting = nav.data?.coordinator?.id === employee.id ? nav.data.attention : [];
@@ -154,18 +162,27 @@ export function Chat({ employee, colleagues }: { employee: Employee; colleagues:
       </div>
       <div className="sticky bottom-0 bg-gradient-to-t from-bg via-bg to-transparent px-4 pt-6 pb-4">
         {waiting.length > 0 && (
-          <section aria-label="Waiting for you" className="mx-auto mb-2 w-full max-w-[780px] rounded-2xl border border-warn/60 bg-warn/10 px-4 py-2.5">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-warn"><span aria-hidden className="size-1.5 rounded-full bg-warn" />Waiting for you</div>
-            <ul className="mt-1 grid gap-1">
-              {waiting.map((a) => (
-                <li key={`${a.kind}-${a.id}`} className="flex min-w-0 items-baseline gap-2 text-sm">
-                  <span className="min-w-0 truncate"><span className="font-medium">{a.title}</span> <span className="text-muted">· {a.why}</span></span>
-                  <Link href={a.href} className="ml-auto shrink-0 text-xs text-muted underline underline-offset-4 hover:text-fg">{a.kind === "plan" || a.kind === "proposal" ? "Decide" : "Details"}</Link>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-1 text-xs text-muted">Answer here in your own words, for example &quot;ya funciona, seguí&quot;. {employee.name} restarts the work and tells you what happened.</p>
-          </section>
+          // Opaque and folded by default: it must never cover the conversation.
+          <details className="group mx-auto mb-2 w-full max-w-[780px] rounded-2xl border border-warn/60 bg-bg">
+            <summary className="flex cursor-pointer list-none items-center gap-2 rounded-2xl bg-warn/10 px-4 py-2 text-sm select-none">
+              <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warn" />
+              <span className="shrink-0 font-semibold text-warn">Waiting for you · {waiting.length}</span>
+              <span className="min-w-0 truncate text-muted">{waiting[0].title}{waiting.length > 1 ? ` and ${waiting.length - 1} more` : ""}</span>
+              <span className="ml-auto shrink-0 text-xs text-muted group-open:hidden">Show</span>
+              <span className="ml-auto hidden shrink-0 text-xs text-muted group-open:inline">Hide</span>
+            </summary>
+            <div className="scroll-thin max-h-48 overflow-y-auto px-4 pt-1 pb-2.5">
+              <ul className="grid gap-1.5">
+                {waiting.map((a) => (
+                  <li key={`${a.kind}-${a.id}`} className="flex min-w-0 items-baseline gap-2 text-sm">
+                    <span className="min-w-0"><span className="font-medium">{a.title}</span> <span className="text-muted">· {a.why}</span></span>
+                    <Link href={a.href} className="ml-auto shrink-0 text-xs text-muted underline underline-offset-4 hover:text-fg">{a.kind === "plan" || a.kind === "proposal" ? "Decide" : "Details"}</Link>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-1.5 text-xs text-muted">Answer here in your own words, for example &quot;ya funciona, seguí&quot;. {employee.name} restarts the work and tells you what happened.</p>
+            </div>
+          </details>
         )}
         <form className="mx-auto flex w-full max-w-[780px] items-end gap-2 rounded-[28px] border border-line bg-surface p-2 focus-within:border-muted"
           onSubmit={(e) => { e.preventDefault(); send(text); }}>
