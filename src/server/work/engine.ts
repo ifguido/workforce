@@ -1,16 +1,17 @@
 // Work engine: moves the ledger forward. It never fabricates results: every task is one real
 // OpenClaw turn (chat.send on a per-task session), observed through chat.history, and its
 // outcome comes only from the employee's validated workforce blocks.
+import crypto from "node:crypto";
 import { and, eq, inArray, ne } from "drizzle-orm";
 import { INTEGRATIONS, roleByKey, type Kpi } from "@workforce/company";
 import { db, schema } from "../db";
 import { runtime } from "../runtime/openclaw-adapter";
-import { blockText, runIdOf, type RawMessage } from "../runtime/normalize";
+import { WORKFORCE_UPDATE, blockText, runIdOf, type RawMessage } from "../runtime/normalize";
 import { AppError, errors } from "../../domain/errors";
 import { redact } from "../security/redact";
 import { getCompany } from "../services/company";
 import { computerAccess } from "../services/computer";
-import { getEmployeeRow, profileOf, writeInstructions, coordinatorRow, rewriteAllInstructions, blockedWorkDigest } from "../services/employees";
+import { getEmployeeRow, profileOf, writeInstructions, coordinatorRow, rewriteAllInstructions, blockedWorkDigest, blockedWork } from "../services/employees";
 import {
   CAPS, addDeliverable, createProposal, createTask, getGoal, getProposal, goalTasks, recordDecision, recordEvent,
   setProposal, setTask, updateGoalRow, getTask, retryTask, type Task, type ProposalBody,
@@ -24,7 +25,7 @@ const INSTRUCTIONS_VERSION = "4";
 const now = () => new Date().toISOString();
 const fence = "```";
 
-interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean; lastUpgradeCheckAt?: number; lastCoordScanAt?: number; blockedDigest?: string }
+interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean; lastUpgradeCheckAt?: number; lastCoordScanAt?: number; blockedDigest?: string; lastBriefAt?: number }
 const g = globalThis as unknown as { __wfEngine?: EngineState; __wfEngineTimer?: ReturnType<typeof setInterval> };
 export const engineState = (): EngineState => g.__wfEngine ?? { started: false, ticking: false, ticks: 0, lastScanAt: 0, lastSnapshotAt: 0, upgraded: false };
 
@@ -61,6 +62,7 @@ export async function tick(): Promise<void> {
     }
     queueTriage();
     await dispatchQueued();
+    await briefFounder(st).catch(() => undefined);
     // Keep the coordinator's "Blocked work" list current.
     const digest = blockedWorkDigest();
     if (digest !== st.blockedDigest) {
@@ -196,7 +198,7 @@ function nameOf(id: string | null): string {
 }
 
 function protocolReminder(t: Task): string {
-  if (t.kind === "plan") return `End your reply with one plan block:\n${fence}workforce\n{"type":"plan","tasks":[{"assignee":"<agentId>","title":"…","detail":"what to deliver and how it will be verified","dependsOn":[]}]}\n${fence}`;
+  if (t.kind === "plan") return `End your reply with one plan block:\n${fence}workforce\n{"type":"plan","tasks":[{"assignee":"<agentId>","title":"…","detail":"what to deliver and how it will be verified","dependsOn":[]}]}\n${fence}${blockedWork().length ? "\n(Only if this goal just asks you to continue the blocked work listed above: one resume block instead of a plan.)" : ""}`;
   if (t.kind === "triage") return `End your reply with:\n${fence}workforce\n{"type":"triage","proposal":"${t.proposalId}","priority":"high|medium|low","recommendation":"approve|reject|clarify","rationale":"…"}\n${fence}`;
   return `End your reply with:\n${fence}workforce\n{"type":"deliverable","task":"${t.id}","status":"done","summary":"…"}\n${fence}\n(use "status":"blocked" with "reason" if you cannot finish)`;
 }
@@ -234,6 +236,12 @@ export function buildMessage(t: Task, r: Row): string {
   if (t.kind === "plan") {
     L.push(`[Workforce task ${t.id}] Plan the goal: ${goal?.title ?? t.title}`, "", "The founder set this goal:", t.detail, "",
       "Create the plan now: 2 to 6 tasks for people on your roster (use their agentId as assignee). Do not do the work yourself.");
+    const blocked = blockedWork();
+    if (blocked.length) {
+      L.push("", "Work that is blocked right now (from earlier goals):",
+        ...blocked.map((b) => `- \`${b.id}\` — ${b.title} · ${b.assignee}${b.goal ? ` · goal: ${b.goal}` : ""}${b.reason ? ` · ${b.reason}` : ""}`),
+        "If this goal is really the founder telling you to continue or unblock that work (for example \"continue\", \"seguí\", \"it works now\"), do not plan new tasks: reply with one resume block for the tasks it refers to (all of them if it is not specific). Workforce restarts them and closes this request as a follow-up.");
+    }
   } else if (t.kind === "triage" && t.proposalId) {
     const p = getProposal(t.proposalId);
     const b = JSON.parse(p.bodyJson) as ProposalBody;
@@ -309,7 +317,7 @@ async function settle(t: Task) {
   // Proposals may appear in any turn.
   ingestProposals(all.blocks.filter((b): b is ProposalBlock => b.type === "proposal"), r, t.runId, t.sessionKey);
 
-  if (t.kind === "plan") return settlePlan(t, r, all.blocks.find((b): b is PlanBlock => b.type === "plan"), last.body || final, all.errors);
+  if (t.kind === "plan") return settlePlan(t, r, all.blocks.find((b): b is PlanBlock => b.type === "plan"), last.body || final, all.errors, all.blocks.filter((b): b is ResumeBlock => b.type === "resume"));
   if (t.kind === "triage") {
     const tri = all.blocks.find((b) => b.type === "triage");
     if (tri && tri.type === "triage" && t.proposalId) {
@@ -334,8 +342,20 @@ function finishTask(t: Task, r: Row, status: "done" | "blocked" | "needs_review"
   recordEvent(`task.${status}`, "task", t.id, r.id, `${r.name} ${verb} "${t.title}"${status === "blocked" && reason ? `: ${reason}` : ""}`);
 }
 
-function settlePlan(t: Task, r: Row, plan: PlanBlock | undefined, body: string, errs: string[]) {
+function settlePlan(t: Task, r: Row, plan: PlanBlock | undefined, body: string, errs: string[], resume: ResumeBlock[] = []) {
   const goal = getGoal(t.goalId!);
+  // A founder request like "continue" is a follow-up: restart the blocked work, do not re-plan it.
+  if (!plan && resume.length && goal.origin === "founder") {
+    const { done, refused } = resumeTasks(resume, r);
+    if (!done.length) {
+      finishTask(t, r, "needs_review", "Tried to continue earlier work, but nothing could be restarted", body, true, refused.join("; "));
+      return;
+    }
+    finishTask(t, r, "done", `Continued earlier work: restarted ${done.length} task(s)`, body, true);
+    updateGoalRow(goal.id, { status: "done", completedAt: now(), summary: `Follow-up to earlier work. Restarted: ${done.join("; ")}${refused.length ? `. Not restarted: ${refused.join("; ")}` : ""}` });
+    recordEvent("goal.followup", "goal", goal.id, r.id, `${r.name} treated "${goal.title}" as a follow-up and restarted ${done.length} blocked task(s)`);
+    return;
+  }
   if (!plan) {
     finishTask(t, r, "needs_review", "No valid plan block", body, false, errs.join("; ") || "The reply has no plan block");
     return;
@@ -515,6 +535,58 @@ function setWatermark(key: string, v: number) {
   db().insert(schema.settings).values({ key, valueJson }).onConflictDoUpdate({ target: schema.settings.key, set: { valueJson } }).run();
 }
 
+// ---------- founder briefings (what needs the founder is a conversation) ----------
+
+
+/**
+ * When a goal stops because it needs the founder, ask the coordinator to explain it in its chat:
+ * what happened, what exactly it needs, and what happens next. Once per change of the stuck set.
+ */
+async function briefFounder(st: { lastBriefAt?: number }) {
+  if (Date.now() - (st.lastBriefAt ?? 0) < 20_000) return;
+  const coord = coordinatorRow();
+  if (!coord || coord.status !== "ready") return;
+  const goals = db().select().from(schema.goals).all();
+  const tasks = db().select().from(schema.tasks).all();
+  for (const g of goals.filter((x) => x.status === "needs_input")) {
+    const stuck = tasks.filter((t) => t.goalId === g.id && t.kind !== "plan" && ["blocked", "needs_review", "failed"].includes(t.status));
+    const digest = crypto.createHash("sha256").update(stuck.map((t) => `${t.id}:${t.status}:${t.attempts}`).sort().join("|")).digest("hex").slice(0, 16);
+    const key = `brief.goal.${g.id}`;
+    const cur = db().select().from(schema.settings).where(eq(schema.settings.key, key)).get();
+    if (cur && JSON.parse(cur.valueJson) === digest) continue;
+    const sessionKey = coord.mainSessionKey ?? `agent:${coord.runtimeAgentId}:main`;
+    const h = await runtime().call<History>("chat.history", { sessionKey, agentId: coord.runtimeAgentId, limit: 1, maxChars: 2000 });
+    if (h.sessionInfo?.hasActiveRun) return; // do not talk over a turn in progress; try again later
+    const people = new Map(db().select().from(schema.employees).all().map((e) => [e.id, e.name]));
+    const review = tasks.filter((t) => t.goalId === g.id && t.kind === "review" && t.status === "done").pop();
+    const others = [
+      ...goals.filter((x) => x.status === "awaiting_approval").map((x) => `a plan to approve: "${x.title}"`),
+      ...db().select().from(schema.proposals).where(eq(schema.proposals.status, "awaiting_founder")).all().map((p) => `a proposal to decide: "${p.title}"`),
+    ].slice(0, 5);
+    const message = [
+      `${WORKFORCE_UPDATE} The goal "${g.title}" is waiting on the founder.`,
+      "(The founder did not write this message. Workforce sends it so you can explain the situation to them here.)",
+      "",
+      "Where the team got stuck:",
+      ...stuck.map((t) => `- \`${t.id}\` — ${t.title} · ${people.get(t.assigneeId) ?? "unknown"} · ${t.status} (attempt ${t.attempts} of ${CAPS.attempts})${t.blockedReason ? `: ${t.blockedReason.replace(/\s+/g, " ").slice(0, 300)}` : ""}`),
+      review?.resultSummary ? `Your review said: ${review.resultSummary}` : "",
+      others.length ? `Also waiting for the founder: ${others.join("; ")}.` : "",
+      "",
+      "Write to the founder now, in the language they use with you, short and plain:",
+      "1. What happened, in one or two sentences.",
+      "2. Exactly what you need from them: one concrete question or action. If the blocker was missing access or a tool and you can check it yourself now, check it first (read only) and say what you found.",
+      "3. What happens when they answer (for example: \"tell me to continue and I restart the 4 tasks\").",
+      "Do not restart anything in this reply; wait for the founder's answer. Do not add a workforce block.",
+    ].filter((x, i, a) => !(x === "" && a[i - 1] === "")).join("\n");
+    await runtime().call("chat.send", { sessionKey, agentId: coord.runtimeAgentId, message, idempotencyKey: `wf-brief-${g.id}-${digest}` });
+    const valueJson = JSON.stringify(digest);
+    db().insert(schema.settings).values({ key, valueJson }).onConflictDoUpdate({ target: schema.settings.key, set: { valueJson } }).run();
+    recordEvent("goal.briefed", "goal", g.id, coord.id, `${coord.name} was asked to explain to you what "${g.title}" needs`);
+    st.lastBriefAt = Date.now();
+    return; // one briefing per tick
+  }
+}
+
 async function scanSession(r: Row, sessionKey: string, opts: { resume?: boolean } = {}) {
   const wmKey = `scan.${sessionKey}`;
   const since = watermark(wmKey);
@@ -524,7 +596,7 @@ async function scanSession(r: Row, sessionKey: string, opts: { resume?: boolean 
   // app) or a colleague (an inter-session message). Only the founder can trigger a resume.
   let trigger: "founder" | "colleague" | "other" = "other";
   for (const m of h.messages ?? []) {
-    if (m.role === "user") trigger = m.provenance?.kind === "inter_session" ? "colleague" : "founder";
+    if (m.role === "user") trigger = m.provenance?.kind === "inter_session" ? "colleague" : blockText(m.content).startsWith(WORKFORCE_UPDATE) ? "other" : "founder";
     const seq = (m.__openclaw as { seq?: number } | undefined)?.seq ?? 0;
     if (m.role !== "assistant" || seq <= since) continue;
     max = Math.max(max, seq);

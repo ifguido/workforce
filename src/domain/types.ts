@@ -88,6 +88,7 @@ export interface ChatMessage {
   runId?: string;
   tools?: ToolActivity[];
   fromAgent?: string; // inter-session provenance when the runtime reports it
+  notice?: boolean; // written by Workforce, not by the founder (shown as a small notice)
 }
 
 export interface Delegation {

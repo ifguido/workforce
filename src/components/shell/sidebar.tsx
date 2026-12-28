@@ -22,32 +22,60 @@ function Item({ href, icon, label, badge, collapsed, onNavigate }: { href: strin
   );
 }
 
-/** What is waiting for the founder, always visible at the top of the sidebar. */
-function NeedsYou({ nav, collapsed, onNavigate }: { nav: NavState; collapsed: boolean; onNavigate: () => void }) {
-  if (!nav.needsYou) return null;
+/**
+ * The Chief of Staff sits above the org, pinned at the top. Whatever needs the founder hangs off
+ * it: stuck work opens the conversation with them, plans and proposals open Work.
+ */
+function Coordinator({ nav, collapsed, onNavigate }: { nav: NavState; collapsed: boolean; onNavigate: () => void }) {
+  const path = usePathname();
+  const c = nav.coordinator;
+  const n = nav.needsYou;
+  const warn = n > 0;
+  const label = n === 1 ? "1 thing needs you" : `${n} things need you`;
+  if (!c) {
+    if (!warn) return null;
+    return <Link href="/work" onClick={onNavigate} className="mx-3 mb-3 block rounded-2xl border border-warn/60 bg-warn/10 px-3 py-2 text-xs font-semibold text-warn">{label}</Link>;
+  }
+  const href = `/employees/${c.id}`;
   if (collapsed) {
     return (
-      <Link href="/work" onClick={onNavigate} title={`${nav.needsYou} need you`}
-        className="mx-auto mb-2 flex size-9 items-center justify-center rounded-full bg-warn text-xs font-semibold text-bg tabular-nums">{nav.needsYou}</Link>
+      <Link href={href} onClick={onNavigate} title={`${c.name} · ${c.title}${warn ? ` · ${label}` : ""}`} className="relative mx-auto mb-2 block">
+        <Avatar name={c.name} size={32} />
+        {warn && <span className="absolute -top-1 -right-1 rounded-full bg-warn px-1 text-[10px] font-semibold text-bg tabular-nums">{n}</span>}
+      </Link>
     );
   }
   return (
-    <section aria-label="Needs you" className="mx-3 mb-3 rounded-2xl border border-warn/60 bg-warn/10 p-2">
-      <Link href="/work" onClick={onNavigate} className="flex items-center gap-2 px-2 pt-0.5 pb-1 text-xs font-semibold text-warn">
-        <span aria-hidden className="size-2 rounded-full bg-warn" />
-        {nav.needsYou === 1 ? "1 thing needs you" : `${nav.needsYou} things need you`}
+    <section aria-label={`${c.name}, ${c.title}`} className={cx("mx-3 mb-3 rounded-2xl border p-1.5", warn ? "border-warn/60 bg-warn/10" : "border-line bg-surface")}>
+      <Link href={href} onClick={onNavigate} aria-current={path === href ? "page" : undefined}
+        className={cx("flex items-center gap-2.5 rounded-xl px-2 py-1.5 hover:bg-raised", path === href && "bg-raised")}>
+        <span className="relative">
+          <Avatar name={c.name} size={30} />
+          <span className={cx("absolute -right-0.5 -bottom-0.5 size-2.5 rounded-full border-2 border-surface", c.working ? "bg-warn" : c.status === "ready" ? "bg-ok" : "bg-err")} aria-hidden />
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-semibold text-fg">{c.name}</span>
+          <span className="block truncate text-xs text-muted">{c.title}</span>
+        </span>
+        {warn && <span className="rounded-full bg-warn px-1.5 text-[11px] font-semibold text-bg tabular-nums" aria-label={label}>{n}</span>}
       </Link>
-      <ul className="grid gap-0.5">
-        {nav.attention.map((a) => (
-          <li key={`${a.kind}-${a.id}`}>
-            <Link href={a.href} onClick={onNavigate} className="block rounded-xl px-2 py-1.5 hover:bg-raised">
-              <span className="block truncate text-sm font-medium text-fg">{a.title}</span>
-              <span className="line-clamp-2 text-xs text-muted">{a.why}</span>
-            </Link>
-          </li>
-        ))}
-      </ul>
-      {nav.needsYou > nav.attention.length && <Link href="/work" onClick={onNavigate} className="block px-2 pt-1 text-xs text-muted underline underline-offset-4">See all {nav.needsYou}</Link>}
+      {warn && (
+        <>
+          <div className="flex items-center gap-1.5 px-2 pt-1.5 pb-0.5 text-xs font-semibold text-warn"><span aria-hidden className="size-1.5 rounded-full bg-warn" />{label}</div>
+          <ul className="grid gap-0.5">
+            {nav.attention.map((a) => (
+              <li key={`${a.kind}-${a.id}`}>
+                <Link href={a.open} onClick={onNavigate} className="block rounded-xl px-2 py-1.5 hover:bg-raised">
+                  <span className="block truncate text-sm font-medium text-fg">{a.title}</span>
+                  <span className="line-clamp-2 text-xs text-muted">{a.why}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+          {n > nav.attention.length && <Link href="/work" onClick={onNavigate} className="block px-2 pt-0.5 text-xs text-muted underline underline-offset-4">See all {n}</Link>}
+          <Link href={href} onClick={onNavigate} className="mt-1 flex h-8 items-center justify-center rounded-full bg-fg text-xs font-medium text-bg">Talk to {c.name}</Link>
+        </>
+      )}
     </section>
   );
 }
@@ -83,7 +111,9 @@ export function Sidebar({ initial, children }: { initial: NavState; children: Re
   }, [nav.needsYou]);
 
   const groups = new Map<string, NavState["employees"]>();
-  for (const e of nav.employees) {
+  // The coordinator is pinned above the org, not listed in a department.
+  const team = nav.employees.filter((e) => e.id !== nav.coordinator?.id);
+  for (const e of team) {
     const k = e.departmentName ?? "Team";
     groups.set(k, [...(groups.get(k) ?? []), e]);
   }
@@ -102,7 +132,7 @@ export function Sidebar({ initial, children }: { initial: NavState; children: Re
           <IconPlus size={16} />{!isCollapsed && "New request"}
         </Link>
       </div>
-      <NeedsYou nav={nav} collapsed={isCollapsed} onNavigate={close} />
+      <Coordinator nav={nav} collapsed={isCollapsed} onNavigate={close} />
       <nav aria-label="Main" className="grid gap-0.5 px-3">
         <Item href="/" icon={<IconHome />} label="Home" collapsed={isCollapsed} onNavigate={close} />
         <Item href="/work" icon={<IconWork />} label="Work" badge={nav.needsYou} collapsed={isCollapsed} onNavigate={close} />
@@ -112,7 +142,7 @@ export function Sidebar({ initial, children }: { initial: NavState; children: Re
         <Item href="/activity" icon={<IconActivity />} label="Activity" collapsed={isCollapsed} onNavigate={close} />
       </nav>
       <div className="scroll-thin mt-4 min-h-0 flex-1 overflow-y-auto px-3 pb-3">
-        {!isCollapsed && nav.employees.length > 0 && <div className="px-3 pb-1 text-[11px] font-medium tracking-wide text-faint uppercase">Team</div>}
+        {!isCollapsed && team.length > 0 && <div className="px-3 pb-1 text-[11px] font-medium tracking-wide text-faint uppercase">Team</div>}
         {[...groups.entries()].map(([dept, people]) => (
           <div key={dept} className="mb-2">
             {!isCollapsed && groups.size > 1 && <div className="px-3 pt-1 pb-0.5 text-[11px] text-faint">{dept}</div>}

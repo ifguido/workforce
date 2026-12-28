@@ -14,11 +14,15 @@ export function navState() {
   const liveGoals = new Set(goals.filter((g) => ["planning", "awaiting_approval", "active", "reviewing", "paused", "needs_input"].includes(g.status)).map((g) => g.id));
   const attention = needsAttention(goals, tasks, proposals);
   const coord = coordinatorRow();
+  // Stuck work is resolved by talking to the coordinator; plans and proposals have buttons on Work.
+  const chat = coord ? `/employees/${coord.id}` : undefined;
+  const items = attention.map((a) => ({ ...a, open: chat && (a.kind === "input" || a.kind === "review") ? chat : a.href }));
   return {
     company: { name: company.profile.name, exists: company.exists, goals: company.profile.goals },
     coordinatorId: coord?.id ?? null,
     needsYou: attention.length,
-    attention: attention.slice(0, 5),
+    attention: items.slice(0, 5),
+    coordinator: coord ? { id: coord.id, name: coord.name, title: coord.title, status: coord.status, working: tasks.some((t) => t.assigneeId === coord.id && t.status === "running") } : null,
     activeGoals: liveGoals.size,
     employees: rows.map((r) => ({
       id: r.id, orgKey: keyOf(r), name: r.name, title: r.title, status: r.status, department: r.department, departmentName: departmentName(r.department) ?? null,

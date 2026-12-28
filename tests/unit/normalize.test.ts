@@ -67,3 +67,15 @@ describe("shell commands on the founder's computer", () => {
   });
 });
 
+describe("Workforce briefings in the coordinator's chat", () => {
+  it("shows the headline as a notice, never as a message from the founder", () => {
+    const rows = mapHistory([
+      { role: "user", content: [{ type: "text", text: "[Workforce update] The goal \"Map the repo\" is waiting on the founder.\n(The founder did not write this message.)\n\nWhere the team got stuck:\n- x" }], __openclaw: { id: "u", seq: 1 } },
+      { role: "assistant", content: [{ type: "text", text: "Se trabó porque no había acceso. ¿Ya funciona?" }], __openclaw: { id: "a", seq: 2 } },
+    ] as RawMessage[]);
+    expect(rows[0]).toMatchObject({ role: "other", notice: true, text: "The goal \"Map the repo\" is waiting on the founder." });
+    expect(rows.some((r) => r.role === "user")).toBe(false);
+    expect(rows[1]).toMatchObject({ role: "assistant", text: "Se trabó porque no había acceso. ¿Ya funciona?" });
+  });
+});
+

@@ -1,10 +1,12 @@
 "use client";
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { apiFetch, ApiError, usePoll, uuid } from "./client-api";
 import { Avatar, Badge, Button, ErrorNote, cx, fmtTime, statusTone } from "./ui";
 import { Markdown } from "./markdown";
 import { IconArrowUp, IconStop } from "./shell/icons";
 import type { ChatMessage, Employee, ToolActivity } from "@/domain/types";
+import type { NavState } from "@/server/services/nav";
 
 type Conversation = { messages: ChatMessage[]; active: boolean; activeRunIds: string[] };
 type Pending = { requestId: string; text: string; state: "sending" | "queued" | "failed"; runId?: string; error?: ApiError; sentAt: number };
@@ -52,6 +54,9 @@ export function Chat({ employee, colleagues }: { employee: Employee; colleagues:
   const input = useRef<HTMLTextAreaElement>(null);
   const active = Boolean(data?.active);
   const nameOf = (agentId: string) => colleagues.find((c) => c.runtimeAgentId === agentId)?.name ?? agentId;
+  // In the coordinator's chat, what is waiting for the founder stays in view above the composer.
+  const nav = usePoll<NavState>("/api/nav", 8000);
+  const waiting = nav.data?.coordinator?.id === employee.id ? nav.data.attention : [];
 
   // A pending message is reconciled once the runtime transcript contains it.
   useEffect(() => {
@@ -106,6 +111,12 @@ export function Chat({ employee, colleagues }: { employee: Employee; colleagues:
                 <div className="max-w-[85%] rounded-3xl rounded-br-lg bg-raised px-4 py-2.5 whitespace-pre-wrap">{m.text}</div>
                 <span className="mt-1 text-[11px] text-faint">{fmtTime(m.createdAt)}</span>
               </article>
+            ) : m.role === "other" && m.notice ? (
+              <div key={m.id} className="flex items-center gap-3 text-xs text-muted" role="note">
+                <span className="h-px flex-1 bg-line" />
+                <span className="flex items-center gap-1.5"><span aria-hidden className="size-1.5 rounded-full bg-warn" />Workforce: {m.text}</span>
+                <span className="h-px flex-1 bg-line" />
+              </div>
             ) : m.role === "other" ? (
               <article key={m.id} className="rounded-2xl border border-line px-4 py-3">
                 <div className="mb-1 text-xs text-muted">Message from {nameOf(m.fromAgent ?? "another agent")}</div>
@@ -142,6 +153,20 @@ export function Chat({ employee, colleagues }: { employee: Employee; colleagues:
         </div>
       </div>
       <div className="sticky bottom-0 bg-gradient-to-t from-bg via-bg to-transparent px-4 pt-6 pb-4">
+        {waiting.length > 0 && (
+          <section aria-label="Waiting for you" className="mx-auto mb-2 w-full max-w-[780px] rounded-2xl border border-warn/60 bg-warn/10 px-4 py-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-warn"><span aria-hidden className="size-1.5 rounded-full bg-warn" />Waiting for you</div>
+            <ul className="mt-1 grid gap-1">
+              {waiting.map((a) => (
+                <li key={`${a.kind}-${a.id}`} className="flex min-w-0 items-baseline gap-2 text-sm">
+                  <span className="min-w-0 truncate"><span className="font-medium">{a.title}</span> <span className="text-muted">· {a.why}</span></span>
+                  <Link href={a.href} className="ml-auto shrink-0 text-xs text-muted underline underline-offset-4 hover:text-fg">{a.kind === "plan" || a.kind === "proposal" ? "Decide" : "Details"}</Link>
+                </li>
+              ))}
+            </ul>
+            <p className="mt-1 text-xs text-muted">Answer here in your own words, for example &quot;ya funciona, seguí&quot;. {employee.name} restarts the work and tells you what happened.</p>
+          </section>
+        )}
         <form className="mx-auto flex w-full max-w-[780px] items-end gap-2 rounded-[28px] border border-line bg-surface p-2 focus-within:border-muted"
           onSubmit={(e) => { e.preventDefault(); send(text); }}>
           <textarea ref={input} aria-label={`Message ${employee.name}`} value={text} onChange={(e) => setText(e.target.value)} rows={1} maxLength={16000}

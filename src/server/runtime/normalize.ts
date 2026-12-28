@@ -25,6 +25,9 @@ export function runIdOf(m: RawMessage): string | undefined {
   return k && k.endsWith(":user") ? k.slice(0, -5) : undefined;
 }
 
+/** Prefix of messages Workforce sends into the coordinator's chat (kept in sync with the engine). */
+export const WORKFORCE_UPDATE = "[Workforce update]";
+
 const iso = (ms?: number) => (typeof ms === "number" && ms > 0 ? new Date(ms).toISOString() : undefined);
 
 export function blockText(content: RawMessage["content"]): string {
@@ -60,6 +63,13 @@ export function mapHistory(messages: RawMessage[]): ChatMessage[] {
     const id = `${m.__openclaw?.id ?? "row"}:${m.__openclaw?.seq ?? i}:${i}`;
     if (m.provenance?.kind === "inter_session") {
       out.push({ id, role: "other", text: blockText(m.content), createdAt: iso(m.timestamp), fromAgent: m.senderSession?.agentId ?? undefined });
+      lastAssistant = null;
+      return;
+    }
+    if (m.role === "user" && blockText(m.content).startsWith(WORKFORCE_UPDATE)) {
+      // Workforce asked the coordinator to brief the founder: show the headline, not the prompt.
+      const head = blockText(m.content).split("\n")[0].slice(WORKFORCE_UPDATE.length).trim();
+      out.push({ id, role: "other", notice: true, text: head, createdAt: iso(m.timestamp), runId: runIdOf(m) });
       lastAssistant = null;
       return;
     }

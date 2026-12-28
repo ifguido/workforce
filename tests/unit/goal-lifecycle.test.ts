@@ -147,3 +147,17 @@ describe("what needs the founder", () => {
   });
 });
 
+describe("the coordinator is where stuck work gets resolved", () => {
+  it("nav pins the coordinator and sends stuck goals to its chat, plans to Work", async () => {
+    const { navState } = await import("@/server/services/nav");
+    const a = goalWithWork("Stuck goal for the chat", ["blocked"]);
+    L.updateGoalRow(a.g.id, { status: "needs_input" });
+    const plan = L.createGoal({ title: "Plan to approve", detail: "d" });
+    L.updateGoalRow(plan.id, { status: "awaiting_approval" });
+    const n = navState();
+    expect(n.coordinator).toMatchObject({ id: coordId, name: "Alfred" });
+    expect(n.attention.find((x) => x.id === a.g.id)?.open).toBe(`/employees/${coordId}`);
+    expect(n.attention.find((x) => x.id === plan.id)?.open).toBe(`/work/${plan.id}`);
+  });
+});
+

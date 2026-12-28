@@ -109,6 +109,17 @@ export function Home() {
           )}
         </div>
 
+        {nav.data?.coordinator && nav.data.attention.some((a) => a.kind === "input" || a.kind === "review") && (
+          <Link href={`/employees/${nav.data.coordinator.id}`}
+            className="mb-3 flex items-center gap-3 rounded-2xl border border-warn/60 bg-warn/10 px-4 py-3 text-sm hover:bg-warn/15">
+            <span aria-hidden className="size-2 shrink-0 rounded-full bg-warn" />
+            <span className="min-w-0 flex-1">
+              <span className="block font-medium">{nav.data.coordinator.name} is waiting for your answer</span>
+              <span className="block truncate text-xs text-muted">{nav.data.attention.filter((a) => a.kind === "input" || a.kind === "review").map((a) => a.title).join(" · ")}</span>
+            </span>
+            <span className="shrink-0 text-xs font-medium underline underline-offset-4">Reply</span>
+          </Link>
+        )}
         <form onSubmit={(e) => { e.preventDefault(); void submit(); }}
           className="rounded-[28px] border border-line bg-surface p-2 shadow-[0_8px_40px_-12px_rgba(0,0,0,0.5)] focus-within:border-muted">
           <textarea ref={ref} rows={1} value={text} onChange={(e) => setText(e.target.value)} maxLength={4000}
