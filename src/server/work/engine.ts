@@ -16,14 +16,14 @@ import {
   CAPS, addDeliverable, createProposal, createTask, getGoal, getProposal, goalTasks, recordDecision, recordEvent,
   setProposal, setTask, updateGoalRow, getTask, retryTask, type Task, type ProposalBody,
 } from "../services/ledger";
-import { extractBlocks, type PlanBlock, type ProposalBlock, type ResumeBlock, type WorkBlock } from "./protocol";
+import { extractBlocks, type AnswerBlock, type PlanBlock, type ProposalBlock, type ResumeBlock, type WorkBlock } from "./protocol";
 import { pruneRewrites, writerTick } from "../services/writer";
 import { addKnowledge, isBriefTask, markBriefTask } from "../services/knowledge";
 
 type Row = typeof schema.employees.$inferSelect;
 type History = { messages?: Array<RawMessage & { usage?: { input?: number; output?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string }>; sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] } };
 
-const INSTRUCTIONS_VERSION = "5";
+const INSTRUCTIONS_VERSION = "6";
 const now = () => new Date().toISOString();
 const fence = "```";
 
@@ -210,18 +210,22 @@ async function dispatchQueued() {
   const queued = db().select().from(schema.tasks).where(eq(schema.tasks.status, "queued")).all().sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.position - b.position);
   const today = queued.length ? await usageByAgent("today") : new Map();
   const company = companyUsage(today);
+  // A request the founder typed always gets its first turn (an answer or a plan), like a chat;
+  // the budgets hold back the team work it plans, not the reply.
+  let runnable = queued;
   if (company.over) {
     // The whole company is past today's budget: nothing new starts until tomorrow.
     const reason = `Waiting: the company reached today's token budget (${company.used.toLocaleString("en-US")} / ${company.budget.toLocaleString("en-US")})`;
-    for (const t of queued) if (t.blockedReason !== reason) setTask(t.id, { blockedReason: reason });
+    for (const t of queued) if (!isFounderRequest(t) && t.blockedReason !== reason) setTask(t.id, { blockedReason: reason });
     const key = `budget.company.${new Date().toISOString().slice(0, 10)}`;
     if (!db().select().from(schema.settings).where(eq(schema.settings.key, key)).get()) {
       db().insert(schema.settings).values({ key, valueJson: "true" }).onConflictDoNothing().run();
       recordEvent("budget.company", null, null, null, reason);
     }
-    return;
+    runnable = queued.filter(isFounderRequest);
+    if (!runnable.length) return;
   }
-  for (const t of queued) {
+  for (const t of runnable) {
     if (slots <= 0) break;
     if (busy.has(t.assigneeId) || !readyToRun(t)) continue;
     const r = getEmployeeRow(t.assigneeId);
@@ -231,7 +235,7 @@ async function dispatchQueued() {
     }
     const used = today.get(r.runtimeAgentId)?.tokens ?? 0;
     const budget = budgetFor(r);
-    if (used >= budget) {
+    if (used >= budget && !isFounderRequest(t)) {
       const reason = `Waiting: ${r.name} reached today's token budget (${used.toLocaleString("en-US")} / ${budget.toLocaleString("en-US")})`;
       if (t.blockedReason !== reason) { setTask(t.id, { blockedReason: reason }); recordEvent("budget.reached", "task", t.id, r.id, reason); }
       continue;
@@ -266,7 +270,12 @@ function nameOf(id: string | null): string {
 }
 
 function protocolReminder(t: Task): string {
-  if (t.kind === "plan") return `End your reply with one plan block:\n${fence}workforce\n{"type":"plan","tasks":[{"assignee":"<agentId>","title":"…","detail":"what to deliver and how it will be verified","dependsOn":[],"brief":false}]}\n${fence}${blockedWork().length ? "\n(Only if this goal just asks you to continue the blocked work listed above: one resume block instead of a plan.)" : ""}`;
+  if (t.kind === "plan") {
+    const plan = `${fence}workforce\n{"type":"plan","tasks":[{"assignee":"<agentId>","title":"…","detail":"what to deliver and how it will be verified","dependsOn":[],"brief":false}]}\n${fence}`;
+    const resume = blockedWork().length ? "\n(Only if this goal just asks you to continue the blocked work listed above: one resume block instead of a plan.)" : "";
+    if (!isFounderRequest(t)) return `End your reply with one plan block:\n${plan}${resume}`;
+    return `If you did it yourself, end your reply with one answer block:\n${fence}workforce\n{"type":"answer","summary":"one line: what you gave the founder"}\n${fence}\nOtherwise end it with one plan block:\n${plan}${resume}`;
+  }
   if (t.kind === "triage") {
     const ids = triageIdsOf(t);
     return `End your reply with one triage block per proposal (${ids.length === 1 ? `id ${ids[0]}` : `ids: ${ids.join(", ")}`}):\n${fence}workforce\n{"type":"triage","proposal":"${ids[0] ?? "<proposal id>"}","priority":"high|medium|low","recommendation":"approve|reject|clarify","rationale":"…"}\n${fence}`;
@@ -305,8 +314,15 @@ export function buildMessage(t: Task, r: Row): string {
   const L: string[] = [];
   const goal = t.goalId ? getGoal(t.goalId) : null;
   if (t.kind === "plan") {
-    L.push(`[Workforce task ${t.id}] Plan the goal: ${goal?.title ?? t.title}`, "", "The founder set this goal:", t.detail, "",
-      "Create the plan now, with as few tasks as the goal needs (usually 2 to 4) for people on your roster (use their agentId as assignee). If several tasks need the same material, one task reads it for everyone (\"brief\": true) and the others depend on it. Do not do the work yourself.");
+    const planIt = "create the plan, with as few tasks as the goal needs (usually 2 to 4) for people on your roster (use their agentId as assignee). If several tasks need the same material, one task reads it for everyone (\"brief\": true) and the others depend on it.";
+    if (goal?.origin === "founder") {
+      L.push(`[Workforce task ${t.id}] The founder asked: ${goal.title}`, "", "Their request:", t.detail, "",
+        "First decide whether this needs the team. If you can do it yourself in this reply, without tools and without colleagues (notes or a list for a meeting, an agenda, a checklist, a short draft, an answer from what you already know), do it now: write the result for the founder in their language, ready to use, and end with one answer block. It goes straight to your chat with them.",
+        `Only if it really needs colleagues' skills or tools, ${planIt} Then do not do the team's work yourself.`);
+    } else {
+      L.push(`[Workforce task ${t.id}] Plan the goal: ${goal?.title ?? t.title}`, "", "The founder set this goal:", t.detail, "",
+        `Create the plan now: ${planIt} Do not do the work yourself.`);
+    }
     const blocked = blockedWork();
     if (blocked.length) {
       L.push("", "Work that is blocked right now (from earlier goals):",
@@ -358,7 +374,7 @@ async function settleRunning() {
   }
 }
 
-async function settle(t: Task) {
+export async function settle(t: Task) {
   if (!t.sessionKey || !t.runId) return;
   const r = getEmployeeRow(t.assigneeId);
   const h = await runtime().call<History>("chat.history", { sessionKey: t.sessionKey, agentId: r.runtimeAgentId, limit: 80, maxChars: 200_000 });
@@ -394,7 +410,7 @@ async function settle(t: Task) {
   // Proposals may appear in any turn.
   ingestProposals(all.blocks.filter((b): b is ProposalBlock => b.type === "proposal"), r, t.runId, t.sessionKey);
 
-  if (t.kind === "plan") return settlePlan(t, r, all.blocks.find((b): b is PlanBlock => b.type === "plan"), last.body || final, all.errors, all.blocks.filter((b): b is ResumeBlock => b.type === "resume"));
+  if (t.kind === "plan") return settlePlan(t, r, all.blocks.find((b): b is PlanBlock => b.type === "plan"), last.body || final, all.errors, all.blocks.filter((b): b is ResumeBlock => b.type === "resume"), all.blocks.find((b): b is AnswerBlock => b.type === "answer"));
   if (t.kind === "triage") {
     const tris = all.blocks.filter((b): b is Extract<WorkBlock, { type: "triage" }> => b.type === "triage");
     const ids = triageIdsOf(t);
@@ -430,8 +446,30 @@ function finishTask(t: Task, r: Row, status: "done" | "blocked" | "needs_review"
   recordEvent(`task.${status}`, "task", t.id, r.id, `${r.name} ${verb} "${t.title}"${status === "blocked" && reason ? `: ${reason}` : ""}`);
 }
 
-function settlePlan(t: Task, r: Row, plan: PlanBlock | undefined, body: string, errs: string[], resume: ResumeBlock[] = []) {
+/** Put a direct answer where the founder talks to the coordinator. chat.inject: no model turn, no tokens. */
+async function postAnswer(r: Row, goal: ReturnType<typeof getGoal>, body: string) {
+  const sessionKey = r.mainSessionKey ?? `agent:${r.runtimeAgentId}:main`;
+  const rt = runtime();
+  await rt.call("chat.inject", { sessionKey, agentId: r.runtimeAgentId, label: "Workforce", message: `${r.name} answered your request directly. Request: "${goal.detail.replace(/\s+/g, " ").slice(0, 1500)}"` });
+  await rt.call("chat.inject", { sessionKey, agentId: r.runtimeAgentId, message: body.slice(0, 20_000) });
+}
+
+/** A request the founder typed (not an approved proposal): its first turn is like a chat. */
+function isFounderRequest(t: Task): boolean {
+  if (t.kind !== "plan" || !t.goalId) return false;
+  try { return getGoal(t.goalId).origin === "founder"; } catch { return false; }
+}
+
+async function settlePlan(t: Task, r: Row, plan: PlanBlock | undefined, body: string, errs: string[], resume: ResumeBlock[] = [], answer?: AnswerBlock) {
   const goal = getGoal(t.goalId!);
+  // A small founder request (a list, notes, a short answer): the coordinator did it in one turn.
+  if (!plan && answer && goal.origin === "founder" && body.trim()) {
+    finishTask(t, r, "done", answer.summary, body, true);
+    updateGoalRow(goal.id, { status: "done", completedAt: now(), summary: answer.summary });
+    recordEvent("goal.answered", "goal", goal.id, r.id, `${r.name} answered "${goal.title}" directly: no team tasks needed`);
+    await postAnswer(r, goal, body).catch((e) => recordEvent("engine.error", "goal", goal.id, r.id, `Could not post the answer to the chat: ${e instanceof AppError ? e.message : String(e)}`));
+    return;
+  }
   // A founder request like "continue" is a follow-up: restart the blocked work, do not re-plan it.
   if (!plan && resume.length && goal.origin === "founder") {
     const { done, refused } = resumeTasks(resume, r);

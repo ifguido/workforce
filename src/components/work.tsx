@@ -361,6 +361,10 @@ export function GoalDetail({ id }: { id: string }) {
   const review = tasks.filter((t) => t.kind === "review").at(-1);
   const plan = tasks.filter((t) => t.kind === "plan").at(-1);
   const finished = ["done", "cancelled", "failed"].includes(goal.status);
+  // Answered directly: a done founder request whose plan turn produced the result, with no team tasks.
+  const answered = goal.status === "done" && work.length === 0 && !review && !!plan && plan.status === "done" && !!delivFor(plan.id);
+  const result = review && delivFor(review.id) ? delivFor(review.id) : answered ? delivFor(plan!.id) : undefined;
+  const planStopped = !!plan && ["failed", "needs_review", "blocked", "cancelled"].includes(plan.status);
   const people = [...new Set(work.map((t) => t.assigneeId))];
 
   return (
@@ -396,9 +400,10 @@ export function GoalDetail({ id }: { id: string }) {
               <p className="mt-1 text-muted">Open a blocked task to give the missing information and run it again, or accept it as is. The goal closes when nothing is left waiting.</p>
             </div>
           )}
-          {(goal.status === "done" || goal.status === "needs_input") && review && delivFor(review.id) && (
-            <Section title="Result">
-              <div className="max-h-[70vh] overflow-y-auto scroll-thin"><Markdown text={delivFor(review.id)!.contentMd} /></div>
+          {(goal.status === "done" || goal.status === "needs_input") && result && (
+            <Section title={answered ? `${nameOf(goal.coordinatorId)}'s answer` : "Result"}>
+              <div className="max-h-[70vh] overflow-y-auto scroll-thin"><Markdown text={result.contentMd} /></div>
+              {answered && <p className="mt-3 text-xs text-faint">{nameOf(goal.coordinatorId)} did this directly, without team tasks. It is also in your chat with {nameOf(goal.coordinatorId)}, to follow up there.</p>}
             </Section>
           )}
           {goal.status === "awaiting_approval" && (
@@ -408,14 +413,24 @@ export function GoalDetail({ id }: { id: string }) {
               {plan && delivFor(plan.id) && <div className="mt-3 border-t border-line pt-3"><Markdown text={delivFor(plan.id)!.contentMd} /></div>}
             </div>
           )}
-          {goal.status === "planning" && <div className="rounded-2xl border border-line bg-surface p-4 text-sm text-muted">{nameOf(goal.coordinatorId)} is writing the plan. This usually takes under a minute.</div>}
-          <section>
-            <h2 className="mb-3 text-sm font-semibold">Tasks</h2>
-            {work.length === 0 && goal.status !== "planning" && <Empty>No tasks yet.</Empty>}
-            <ul className="grid gap-2">
-              {work.map((t, i) => <TaskCard key={t.id} t={t} index={i + 1} byId={byId} nameOf={nameOf} deliverable={delivFor(t.id)} onChanged={() => void refresh()} />)}
-            </ul>
-          </section>
+          {goal.status === "planning" && (planStopped
+            ? (
+              <div className="rounded-2xl border border-fg bg-surface p-4 text-sm">
+                <div className="font-medium">{nameOf(goal.coordinatorId)} could not answer this request.</div>
+                {plan?.blockedReason && <p className="mt-1 text-muted">{plan.blockedReason}</p>}
+                <div className="mt-3"><Button size="sm" variant="primary" disabled={busy !== null} onClick={() => run("retry-plan", () => apiFetch(`/api/tasks/${plan!.id}/actions`, { method: "POST", body: { action: "retry" } }), () => void refresh())}>{busy === "retry-plan" ? "Sending…" : "Try again"}</Button></div>
+              </div>
+            )
+            : <div className="rounded-2xl border border-line bg-surface p-4 text-sm text-muted">{nameOf(goal.coordinatorId)} is on it: answering directly or writing a plan for the team. This usually takes under a minute.</div>)}
+          {!answered && (
+            <section>
+              <h2 className="mb-3 text-sm font-semibold">Tasks</h2>
+              {work.length === 0 && goal.status !== "planning" && <Empty>No tasks yet.</Empty>}
+              <ul className="grid gap-2">
+                {work.map((t, i) => <TaskCard key={t.id} t={t} index={i + 1} byId={byId} nameOf={nameOf} deliverable={delivFor(t.id)} onChanged={() => void refresh()} />)}
+              </ul>
+            </section>
+          )}
           {tasks.some((t) => t.kind !== "work") && (
             <section>
               <h2 className="mb-3 text-sm font-semibold">Coordination</h2>

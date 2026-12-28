@@ -45,17 +45,24 @@ export const triageBlock = z.object({
   rationale: s(1200),
 });
 
+/** Coordinator only, when planning a founder's request it can do itself (a list, notes, a short answer): the reply is the result. */
+export const answerBlock = z.object({
+  type: z.literal("answer"),
+  summary: s(400),
+});
+
 /** Coordinator only: re-run blocked tasks after the founder said what changed. */
 export const resumeBlock = z.object({
   type: z.literal("resume"),
   tasks: z.array(z.object({ id: s(64), note: s(1200) })).min(1).max(12),
 });
 
-export const workBlock = z.discriminatedUnion("type", [planBlock, deliverableBlock, proposalBlock, triageBlock, resumeBlock]);
+export const workBlock = z.discriminatedUnion("type", [planBlock, deliverableBlock, proposalBlock, triageBlock, resumeBlock, answerBlock]);
 export type WorkBlock = z.infer<typeof workBlock>;
 export type PlanBlock = z.infer<typeof planBlock>;
 export type ProposalBlock = z.infer<typeof proposalBlock>;
 export type ResumeBlock = z.infer<typeof resumeBlock>;
+export type AnswerBlock = z.infer<typeof answerBlock>;
 
 const FENCE = /```workforce[^\n]*\n([\s\S]*?)```/g;
 

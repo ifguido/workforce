@@ -63,7 +63,7 @@ export function Home() {
     el.style.height = `${Math.min(el.scrollHeight, 320)}px`;
   }, [text]);
 
-  const placeholder = target.kind === "goal" ? `What should the company work on?${coordinator ? ` ${coordinator.name} will plan it.` : ""}`
+  const placeholder = target.kind === "goal" ? `What do you need?${coordinator ? ` ${coordinator.name} does small things right away (a list, notes, an answer) and plans bigger work with the team.` : ""}`
     : target.kind === "chat" ? `Message ${chatWith?.name ?? ""}…`
     : `Tell ${target.department ? departments.find(([k]) => k === target.department)?.[1] ?? "the team" : "everyone"} something…`;
 

@@ -109,6 +109,12 @@ export function mapHistory(messages: RawMessage[]): ChatMessage[] {
       lastAssistant = null;
       return;
     }
+    if (m.role === "assistant" && m.model === "gateway-injected") {
+      // Workforce put this in the chat for the employee (a direct answer to a request): its own bubble.
+      out.push({ id, role: "assistant", text: blockText(m.content), createdAt: iso(m.timestamp), tools: [] });
+      lastAssistant = null;
+      return;
+    }
     if (m.role === "assistant") {
       const text = blockText(m.content);
       // Tool Search / Code Mode wrappers are runtime plumbing; the real action arrives as a
