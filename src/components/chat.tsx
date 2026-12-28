@@ -82,6 +82,15 @@ function Thinking({ name }: { name: string }) {
   );
 }
 
+/** The element that scrolls the chat: the nearest scrollable ancestor, or the page. */
+function scrollBox(el: HTMLElement): HTMLElement {
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const o = getComputedStyle(p).overflowY;
+    if ((o === "auto" || o === "scroll") && p.scrollHeight > p.clientHeight) return p;
+  }
+  return (document.scrollingElement as HTMLElement | null) ?? document.documentElement;
+}
+
 export function Chat({ employee, colleagues }: { employee: Employee; colleagues: Employee[] }) {
   const [pending, setPending] = useState<Pending[]>([]);
   const [text, setText] = useState("");
@@ -109,7 +118,25 @@ export function Chat({ employee, colleagues }: { employee: Employee; colleagues:
     if (!data) return;
     setPending((ps) => ps.filter((p) => p.state === "failed" || p.state === "sending" || !data.messages.some((m) => m.role === "user" && m.text.includes(p.text.trim()) && (!m.createdAt || Date.parse(m.createdAt) >= p.sentAt - 120_000))));
   }, [data]);
-  useEffect(() => { bottom.current?.scrollIntoView({ block: "end" }); }, [data?.messages.length, pending.length, active]);
+  // Follow the conversation while the founder is at the end of it (or just sent something); leave
+  // them where they are while they read older messages. Scroll to the very end: the composer is
+  // sticky, so aligning the last message with the bottom edge would put it behind the composer.
+  const stick = useRef(true);
+  const loaded = Boolean(data);
+  useEffect(() => {
+    if (!bottom.current) return;
+    const box = scrollBox(bottom.current);
+    const target: HTMLElement | Window = box === document.scrollingElement ? window : box;
+    const onScroll = () => { stick.current = box.scrollHeight - box.scrollTop - box.clientHeight < 160; };
+    target.addEventListener("scroll", onScroll, { passive: true });
+    return () => target.removeEventListener("scroll", onScroll);
+  }, [loaded]);
+  const lastLength = data?.messages.at(-1)?.text.length ?? 0;
+  useEffect(() => {
+    if (!stick.current || !bottom.current) return;
+    const box = scrollBox(bottom.current);
+    requestAnimationFrame(() => box.scrollTo({ top: box.scrollHeight }));
+  }, [data?.messages.length, lastLength, pending.length, active]);
   useEffect(() => {
     const el = input.current;
     if (!el) return;
@@ -130,6 +157,7 @@ export function Chat({ employee, colleagues }: { employee: Employee; colleagues:
   const send = (t: string) => {
     const v = t.trim();
     if (!v) return;
+    stick.current = true; // what you just sent is always in view
     setText("");
     void deliver({ requestId: uuid(), text: v, state: "sending", sentAt: Date.now() });
   };
