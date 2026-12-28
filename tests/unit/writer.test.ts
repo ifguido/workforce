@@ -28,7 +28,7 @@ describe("parsePlain", () => {
 describe("writer instructions", () => {
   it("carry the company, the team and what the founder wants to read", () => {
     const text = renderWriterInstructions({
-      company: { name: "Weball", description: "Gestión de ligas", industry: "Sports SaaS", goals: ["Crecer en ligas"], context: "", tools: [], dailyTokenBudget: 1, approvals: "founder", timezone: "UTC" },
+      company: { name: "Weball", description: "Gestión de ligas", industry: "Sports SaaS", goals: ["Crecer en ligas"], context: "", tools: [], dailyTokenBudget: 1, companyDailyTokenBudget: 10_000, approvals: "founder", timezone: "UTC" },
       team: [{ name: "Nora", title: "CTO" }],
     });
     expect(text).toContain("**Weball** (Sports SaaS): Gestión de ligas");

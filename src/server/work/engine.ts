@@ -16,13 +16,14 @@ import {
   CAPS, addDeliverable, createProposal, createTask, getGoal, getProposal, goalTasks, recordDecision, recordEvent,
   setProposal, setTask, updateGoalRow, getTask, retryTask, type Task, type ProposalBody,
 } from "../services/ledger";
-import { extractBlocks, type PlanBlock, type ProposalBlock, type ResumeBlock } from "./protocol";
+import { extractBlocks, type PlanBlock, type ProposalBlock, type ResumeBlock, type WorkBlock } from "./protocol";
 import { pruneRewrites, writerTick } from "../services/writer";
+import { addKnowledge, isBriefTask, markBriefTask } from "../services/knowledge";
 
 type Row = typeof schema.employees.$inferSelect;
 type History = { messages?: Array<RawMessage & { usage?: { input?: number; output?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string }>; sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] } };
 
-const INSTRUCTIONS_VERSION = "4";
+const INSTRUCTIONS_VERSION = "5";
 const now = () => new Date().toISOString();
 const fence = "```";
 
@@ -51,6 +52,7 @@ export async function tick(): Promise<void> {
       st.lastUpgradeCheckAt = Date.now();
       await upgradeInstructions();
       await announceAccessChange().catch(() => undefined);
+      await reconcileGatewayLimits().catch(() => undefined);
       st.upgraded = true;
     }
     await settleRunning();
@@ -64,7 +66,9 @@ export async function tick(): Promise<void> {
     }
     queueTriage();
     await dispatchQueued();
-    await briefFounder(st).catch(() => undefined);
+    // Briefings and the writer spend tokens too: they stop with the company budget.
+    const overBudget = companyUsage(await usageByAgent("today").catch(() => new Map())).over;
+    if (!overBudget) await briefFounder(st).catch(() => undefined);
     // Keep the coordinator's "Blocked work" list current.
     const digest = blockedWorkDigest();
     if (digest !== st.blockedDigest) {
@@ -83,6 +87,7 @@ export async function tick(): Promise<void> {
       pruneRewrites();
     }
     // The writer turns what the team wrote for each other into plain lines for the founder.
+    // The writer is small and is how the founder reads the company: its own daily limit instead.
     await writerTick().catch((e) => { st.lastWriterError = e instanceof AppError ? `${e.code}: ${e.message}` : redact(String(e)).slice(0, 300); });
     st.lastError = undefined;
   } catch (e) {
@@ -154,6 +159,25 @@ export async function usageByAgent(range: "today" | "7d" | "30d"): Promise<Map<s
   return byAgent;
 }
 
+/** Today's usage of every agent together against the company budget (UTC day, like the Gateway's). */
+export function companyUsage(today: Map<string, { tokens: number }>) {
+  const used = [...today.values()].reduce((a, v) => a + v.tokens, 0);
+  const budget = getCompany().profile.companyDailyTokenBudget;
+  return { used, budget, over: used >= budget };
+}
+
+/** At most CAPS.gatewayConcurrent AI turns at once on the whole Gateway (colleague chats too). */
+async function reconcileGatewayLimits() {
+  const rt = runtime();
+  const cfg = await rt.call<{ hash?: string; config?: { agents?: { defaults?: { maxConcurrent?: unknown } } } }>("config.get", {});
+  if (cfg.config?.agents?.defaults?.maxConcurrent === CAPS.gatewayConcurrent) return;
+  await rt.call("config.patch", {
+    raw: JSON.stringify({ agents: { defaults: { maxConcurrent: CAPS.gatewayConcurrent } } }), baseHash: cfg.hash,
+    note: "workforce: limit simultaneous AI turns", response: "summary",
+  });
+  recordEvent("limits.applied", null, null, null, `At most ${CAPS.gatewayConcurrent} AI turns run at once on the Gateway`);
+}
+
 export function budgetFor(r: Row): number {
   return profileOf(r).dailyTokenBudget ?? getCompany().profile.dailyTokenBudget;
 }
@@ -185,6 +209,18 @@ async function dispatchQueued() {
   const busy = new Set(running.map((t) => t.assigneeId));
   const queued = db().select().from(schema.tasks).where(eq(schema.tasks.status, "queued")).all().sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.position - b.position);
   const today = queued.length ? await usageByAgent("today") : new Map();
+  const company = companyUsage(today);
+  if (company.over) {
+    // The whole company is past today's budget: nothing new starts until tomorrow.
+    const reason = `Waiting: the company reached today's token budget (${company.used.toLocaleString("en-US")} / ${company.budget.toLocaleString("en-US")})`;
+    for (const t of queued) if (t.blockedReason !== reason) setTask(t.id, { blockedReason: reason });
+    const key = `budget.company.${new Date().toISOString().slice(0, 10)}`;
+    if (!db().select().from(schema.settings).where(eq(schema.settings.key, key)).get()) {
+      db().insert(schema.settings).values({ key, valueJson: "true" }).onConflictDoNothing().run();
+      recordEvent("budget.company", null, null, null, reason);
+    }
+    return;
+  }
   for (const t of queued) {
     if (slots <= 0) break;
     if (busy.has(t.assigneeId) || !readyToRun(t)) continue;
@@ -230,8 +266,11 @@ function nameOf(id: string | null): string {
 }
 
 function protocolReminder(t: Task): string {
-  if (t.kind === "plan") return `End your reply with one plan block:\n${fence}workforce\n{"type":"plan","tasks":[{"assignee":"<agentId>","title":"…","detail":"what to deliver and how it will be verified","dependsOn":[]}]}\n${fence}${blockedWork().length ? "\n(Only if this goal just asks you to continue the blocked work listed above: one resume block instead of a plan.)" : ""}`;
-  if (t.kind === "triage") return `End your reply with:\n${fence}workforce\n{"type":"triage","proposal":"${t.proposalId}","priority":"high|medium|low","recommendation":"approve|reject|clarify","rationale":"…"}\n${fence}`;
+  if (t.kind === "plan") return `End your reply with one plan block:\n${fence}workforce\n{"type":"plan","tasks":[{"assignee":"<agentId>","title":"…","detail":"what to deliver and how it will be verified","dependsOn":[],"brief":false}]}\n${fence}${blockedWork().length ? "\n(Only if this goal just asks you to continue the blocked work listed above: one resume block instead of a plan.)" : ""}`;
+  if (t.kind === "triage") {
+    const ids = triageIdsOf(t);
+    return `End your reply with one triage block per proposal (${ids.length === 1 ? `id ${ids[0]}` : `ids: ${ids.join(", ")}`}):\n${fence}workforce\n{"type":"triage","proposal":"${ids[0] ?? "<proposal id>"}","priority":"high|medium|low","recommendation":"approve|reject|clarify","rationale":"…"}\n${fence}`;
+  }
   return `End your reply with:\n${fence}workforce\n{"type":"deliverable","task":"${t.id}","status":"done","summary":"…"}\n${fence}\n(use "status":"blocked" with "reason" if you cannot finish)`;
 }
 
@@ -267,20 +306,23 @@ export function buildMessage(t: Task, r: Row): string {
   const goal = t.goalId ? getGoal(t.goalId) : null;
   if (t.kind === "plan") {
     L.push(`[Workforce task ${t.id}] Plan the goal: ${goal?.title ?? t.title}`, "", "The founder set this goal:", t.detail, "",
-      "Create the plan now: 2 to 6 tasks for people on your roster (use their agentId as assignee). Do not do the work yourself.");
+      "Create the plan now, with as few tasks as the goal needs (usually 2 to 4) for people on your roster (use their agentId as assignee). If several tasks need the same material, one task reads it for everyone (\"brief\": true) and the others depend on it. Do not do the work yourself.");
     const blocked = blockedWork();
     if (blocked.length) {
       L.push("", "Work that is blocked right now (from earlier goals):",
         ...blocked.map((b) => `- \`${b.id}\` — ${b.title} · ${b.assignee}${b.goal ? ` · goal: ${b.goal}` : ""}${b.reason ? ` · ${b.reason}` : ""}`),
         "If this goal is really the founder telling you to continue or unblock that work (for example \"continue\", \"seguí\", \"it works now\"), do not plan new tasks: reply with one resume block for the tasks it refers to (all of them if it is not specific). Workforce restarts them and closes this request as a follow-up.");
     }
-  } else if (t.kind === "triage" && t.proposalId) {
-    const p = getProposal(t.proposalId);
-    const b = JSON.parse(p.bodyJson) as ProposalBody;
-    L.push(`[Workforce task ${t.id}] Triage proposal ${p.id} from ${nameOf(p.authorId)}: ${p.title}`, "",
-      `Kind: ${p.kind.replace("_", " ")}`, `Problem: ${b.problem}`, b.why ? `Why it matters: ${b.why}` : "", b.impact ? `Expected impact: ${b.impact}` : "",
-      b.needs.length ? `Needs: ${b.needs.map((n) => `${n.from}: ${n.what}`).join("; ")}` : "", b.validation ? `Validation: ${b.validation}` : "", "",
-      "Decide the priority and your recommendation for the founder, who makes the final decision. Consider duplicates, cost and impact.");
+  } else if (t.kind === "triage") {
+    const ps = triageProposals(t);
+    L.push(`[Workforce task ${t.id}] Triage ${ps.length === 1 ? "this proposal" : `these ${ps.length} proposals`} for the founder, who makes the final decision.`, "");
+    for (const p of ps) {
+      const b = JSON.parse(p.bodyJson) as ProposalBody;
+      L.push(`### Proposal ${p.id}: ${p.title}`, `From ${nameOf(p.authorId)} · ${p.kind.replace("_", " ")}`, `Problem: ${b.problem.slice(0, 1200)}`,
+        b.why ? `Why it matters: ${b.why.slice(0, 500)}` : "", b.impact ? `Expected impact: ${b.impact.slice(0, 400)}` : "",
+        b.needs.length ? `Needs: ${b.needs.map((n) => `${n.from}: ${n.what}`).join("; ").slice(0, 500)}` : "", "");
+    }
+    L.push("For each one decide the priority and your recommendation. Consider duplicates (of each other and of work already done), the effort and AI usage it would cost, and the impact. Do not do the work.");
   } else if (t.kind === "review") {
     L.push(`[Workforce task ${t.id}] Review the finished goal: ${goal?.title ?? t.title}`, "", `Goal: ${goal?.detail ?? ""}`, "",
       "Here is what the team delivered. Summarize for the founder: what was delivered, what is still unknown or blocked, and the recommended next step.", "", inputsFor(t));
@@ -354,15 +396,20 @@ async function settle(t: Task) {
 
   if (t.kind === "plan") return settlePlan(t, r, all.blocks.find((b): b is PlanBlock => b.type === "plan"), last.body || final, all.errors, all.blocks.filter((b): b is ResumeBlock => b.type === "resume"));
   if (t.kind === "triage") {
-    const tri = all.blocks.find((b) => b.type === "triage");
-    if (tri && tri.type === "triage" && t.proposalId) {
-      setProposal(t.proposalId, { status: "awaiting_founder", priority: tri.priority, triageJson: JSON.stringify(tri) });
-      recordDecision("proposal", t.proposalId, `triaged_${tri.recommendation}`, `employee:${r.id}`, tri.rationale);
-      finishTask(t, r, "done", `Triage: ${tri.priority} priority, recommends ${tri.recommendation}`, last.body || final, true);
-    } else {
-      if (t.proposalId) setProposal(t.proposalId, { status: "awaiting_founder" });
-      finishTask(t, r, "needs_review", "No valid triage block", last.body || final, false, all.errors.join("; "));
+    const tris = all.blocks.filter((b): b is Extract<WorkBlock, { type: "triage" }> => b.type === "triage");
+    const ids = triageIdsOf(t);
+    const applied: Array<Extract<WorkBlock, { type: "triage" }>> = [];
+    for (const id of ids) {
+      const tri = tris.find((b) => b.proposal === id || (b.proposal.length >= 8 && id.startsWith(b.proposal)));
+      const p = db().select().from(schema.proposals).where(eq(schema.proposals.id, id)).get();
+      if (!p || p.status !== "triaging") continue;
+      if (!tri) { setProposal(id, { status: "awaiting_founder" }); continue; }
+      setProposal(id, { status: "awaiting_founder", priority: tri.priority, triageJson: JSON.stringify(tri) });
+      recordDecision("proposal", id, `triaged_${tri.recommendation}`, `employee:${r.id}`, tri.rationale);
+      applied.push(tri);
     }
+    if (!applied.length) finishTask(t, r, "needs_review", "No valid triage block", last.body || final, false, all.errors.join("; "));
+    else finishTask(t, r, "done", ids.length === 1 ? `Triage: ${applied[0].priority} priority, recommends ${applied[0].recommendation}` : `Triaged ${applied.length} of ${ids.length} proposals`, last.body || final, true);
     return;
   }
   const del = all.blocks.find((b) => b.type === "deliverable");
@@ -373,6 +420,12 @@ async function settle(t: Task) {
 function finishTask(t: Task, r: Row, status: "done" | "blocked" | "needs_review", summary: string, body: string, structured: boolean, reason?: string) {
   setTask(t.id, { status, resultSummary: summary.slice(0, 400), blockedReason: status === "done" ? null : (reason ?? summary).slice(0, 800), finishedAt: now() });
   if (body.trim()) addDeliverable({ taskId: t.id, goalId: t.goalId, employeeId: r.id, title: t.title, contentMd: body, structured, runId: t.runId, sessionKey: t.sessionKey });
+  if (status === "done" && t.kind === "work" && body.trim() && isBriefTask(t.id)) {
+    // Read once, shared: every employee gets this brief in their instructions.
+    addKnowledge({ taskId: t.id, title: t.title, by: `${r.name} (${r.title})`, at: now(), content: body });
+    recordEvent("knowledge.added", "task", t.id, r.id, `${r.name}'s brief "${t.title}" is now shared with the whole team`);
+    void rewriteAllInstructions().catch(() => undefined);
+  }
   const verb = status === "done" ? "delivered" : status === "blocked" ? "is blocked on" : "replied to (needs review)";
   recordEvent(`task.${status}`, "task", t.id, r.id, `${r.name} ${verb} "${t.title}"${status === "blocked" && reason ? `: ${reason}` : ""}`);
 }
@@ -407,6 +460,7 @@ function settlePlan(t: Task, r: Row, plan: PlanBlock | undefined, body: string, 
     if (existing.some((x) => x.title.trim().toLowerCase() === p.title.trim().toLowerCase())) { skipped.push(`${p.title} (duplicate)`); idByIndex.push(null); return; }
     const deps = p.dependsOn.filter((d) => d < i).map((d) => idByIndex[d]).filter((x): x is string => Boolean(x));
     const nt = createTask({ goalId: goal.id, proposalId: goal.proposalId, kind: "work", title: p.title, detail: p.detail, assigneeId: a.id, requesterId: r.id, status: auto ? "queued" : "proposed", dependsOnJson: JSON.stringify(deps), position: i + 1 });
+    if (p.brief) markBriefTask(nt.id);
     idByIndex.push(nt.id);
   });
   const made = idByIndex.filter(Boolean).length;
@@ -448,17 +502,47 @@ async function deliverNote(proposalId: string, author: Row, target: Row, b: Prop
   }
 }
 
+const TRIAGE_BATCH = 6;
+const TRIAGE_TRIES = 2;
+
+/** The proposals a triage task covers: listed in its detail, or the single linked one (older tasks). */
+export function triageIdsOf(t: Pick<Task, "detail" | "proposalId">): string[] {
+  const ids = [...t.detail.matchAll(/\(proposal ([0-9a-f-]{8,64})\)/g)].map((m) => m[1]);
+  return ids.length ? ids : t.proposalId ? [t.proposalId] : [];
+}
+
+function triageProposals(t: Task) {
+  return triageIdsOf(t).map((id) => db().select().from(schema.proposals).where(eq(schema.proposals.id, id)).get()).filter((p): p is NonNullable<typeof p> => Boolean(p) && p!.status === "triaging");
+}
+
+/**
+ * One triage turn for everything waiting (up to six proposals), not one turn per proposal.
+ * A proposal that could not be triaged twice goes to the founder without a recommendation.
+ */
 function queueTriage() {
   const coord = coordinatorRow();
   if (!coord || coord.status !== "ready") return;
-  const pending = db().select().from(schema.proposals).where(eq(schema.proposals.status, "triaging")).all();
-  const open = db().select().from(schema.tasks).where(and(eq(schema.tasks.kind, "triage"), inArray(schema.tasks.status, ["queued", "running"]))).all();
-  if (open.length >= 3) return;
-  for (const p of pending.slice(0, 3 - open.length)) {
-    const has = db().select().from(schema.tasks).where(and(eq(schema.tasks.proposalId, p.id), eq(schema.tasks.kind, "triage"))).all();
-    if (has.length) continue;
-    createTask({ proposalId: p.id, kind: "triage", title: `Triage: ${p.title}`.slice(0, 160), detail: p.title, assigneeId: coord.id, requesterId: p.authorId, status: "queued" });
+  const triage = db().select().from(schema.tasks).where(eq(schema.tasks.kind, "triage")).all();
+  if (triage.some((t) => ["queued", "running"].includes(t.status))) return;
+  const tries = new Map<string, number>();
+  for (const t of triage) for (const id of triageIdsOf(t)) tries.set(id, (tries.get(id) ?? 0) + 1);
+  const pending = db().select().from(schema.proposals).where(eq(schema.proposals.status, "triaging")).all().sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const batch: typeof pending = [];
+  for (const p of pending) {
+    if ((tries.get(p.id) ?? 0) >= TRIAGE_TRIES) {
+      setProposal(p.id, { status: "awaiting_founder" });
+      recordEvent("proposal.untriaged", "proposal", p.id, coord.id, `"${p.title}" goes to you without a recommendation (triage failed twice)`);
+      continue;
+    }
+    if (batch.length < TRIAGE_BATCH) batch.push(p);
   }
+  if (!batch.length) return;
+  createTask({
+    proposalId: batch[0].id, kind: "triage",
+    title: (batch.length === 1 ? `Triage: ${batch[0].title}` : `Triage: ${batch.length} proposals`).slice(0, 160),
+    detail: batch.map((p) => `- ${p.title.slice(0, 200)} (proposal ${p.id})`).join("\n"),
+    assigneeId: coord.id, requesterId: batch.length === 1 ? batch[0].authorId : null, status: "queued",
+  });
 }
 
 // ---------- goal progression ----------

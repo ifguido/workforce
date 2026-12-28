@@ -9,6 +9,7 @@ export const DEPARTMENTS: Department[] = [
   { key: "sales", name: "Sales", description: "Turns interest into revenue." },
   { key: "data", name: "Data", description: "Measures what matters and says what cannot be measured yet." },
   { key: "customer-success", name: "Customer Success", description: "Keeps customers successful and retained." },
+  { key: "support", name: "Support", description: "Answers customers, unblocks them and turns repeated problems into fixes." },
   { key: "finance", name: "Finance", description: "Budgets, costs and runway." },
 ];
 
@@ -305,6 +306,26 @@ export const ROLES: RoleTemplate[] = [
       { name: "Data reviews delivered", target: "Weekly", source: { kind: "workforce", metric: "deliverables" } },
     ],
     jobs: [{ name: "Weekly data review", schedule: weekly("mon", "08:30"), instructions: "Review the operations snapshot in your instructions. Report the real numbers, list the KPIs with no data source, and propose the most valuable missing measurement as a workforce proposal block." }],
+  },
+  {
+    key: "support-lead",
+    title: "Support Lead",
+    department: "support",
+    defaultName: "Lucía",
+    summary: "Customer questions and problems: answers drafted for you, bugs passed to Engineering.",
+    mission: "Make sure every customer question gets a correct, kind answer fast, and that problems that repeat become fixes or help articles.",
+    responsibilities: [
+      "Draft answers to customer questions for founder approval",
+      "Turn bug reports into clear issues for Engineering, with steps to reproduce",
+      "Keep a short FAQ of what customers ask most",
+      "Report the top recurring problems every week",
+    ],
+    playbook: ["Never reply to a customer directly: draft and ask", "One problem, one clear owner", "Say what you do not know"],
+    kpis: [
+      { name: "First response time", target: "< 4 business hours", source: { kind: "integration", integration: "support_desk" } },
+      { name: "Recurring problems turned into fixes", target: "Top 3 each month", source: { kind: "workforce", metric: "proposals_submitted" } },
+    ],
+    jobs: [],
   },
   {
     key: "customer-success-manager",

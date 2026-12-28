@@ -27,6 +27,8 @@ export interface BlockInput {
   blocked?: BlockedTask[];
   /** Set when computer access is on: `exec` runs on this paired node host. */
   computer?: { nodeName: string; platform?: string };
+  /** Briefs a teammate already wrote for everyone (read once, shared). */
+  knowledge?: Array<{ title: string; by: string; at: string; content: string }>;
 }
 
 const fence = "```";
@@ -64,6 +66,11 @@ export function renderManagedBlock(e: BlockInput): string {
   } else {
     L.push("You are a persistent employee of this company, working through Workforce. The founder is the CEO and has the final word.", "");
   }
+  if (e.knowledge?.length) {
+    L.push("## What the team already knows",
+      "Briefs a teammate already wrote for everyone. Use them first: do not re-read or re-explore what they cover, and look up only what is missing or may have changed.", "");
+    for (const k of e.knowledge) L.push(`### ${k.title} (by ${k.by}, ${k.at.slice(0, 10)})`, k.content.trim(), "");
+  }
   L.push("## Mission", e.mission.trim(), "");
   if (e.responsibilities?.length) L.push("## Responsibilities", ...e.responsibilities.map((r) => `- ${r}`), "");
   if (e.playbook?.length) L.push("## How you work", ...e.playbook.map((r) => `- ${r}`), "");
@@ -81,6 +88,7 @@ export function renderManagedBlock(e: BlockInput): string {
       "Use the `sessions_send` tool with the colleague's agentId for a quick question or a small piece of work. Their answer comes back to you; credit them in your reply.",
       ...e.colleagues.map((x) => `- ${x.name} (${x.title}) — agentId: \`${x.runtimeAgentId}\``),
       "Only these colleagues are reachable. Do not invent agentIds. Do not bounce the same question back and forth.",
+      "Every message to a colleague costs the company AI usage: ask only when you cannot continue without them, in one precise message, and do not start a conversation.",
     );
   }
   L.push(
@@ -104,9 +112,10 @@ export function renderManagedBlock(e: BlockInput): string {
       "## Coordinating the company",
       "You turn goals into plans and triage proposals. When Workforce asks you to plan a goal, give a short rationale and end with one plan block:",
       `${fence}workforce`,
-      '{"type":"plan","tasks":[{"assignee":"<agentId>","title":"<short>","detail":"<what to deliver and how it will be verified>","dependsOn":[]}]}',
+      '{"type":"plan","tasks":[{"assignee":"<agentId>","title":"<short>","detail":"<what to deliver and how it will be verified>","dependsOn":[],"brief":false}]}',
       fence,
-      "Plan rules: 2 to 6 tasks; exactly one assignee per task, chosen from the roster; `dependsOn` lists the indexes (0-based) of earlier tasks whose results are needed. Do not do the work yourself while planning.",
+      "Plan rules: as few tasks as the goal needs (usually 2 to 4, never more than 6); exactly one assignee per task, chosen from the roster; `dependsOn` lists the indexes (0-based) of earlier tasks whose results are needed. Do not do the work yourself while planning.",
+      "Every task costs the company AI usage. When several tasks need the same material (a repository, a website, documents), give ONE task to the person closest to it: read it once and write a brief for the whole team. Mark that task with `\"brief\": true` and make the other tasks depend on it. Never have two people read the same thing. Do not repeat what \"What the team already knows\" already covers.",
       "When asked to triage a proposal, end with:",
       `${fence}workforce`,
       '{"type":"triage","proposal":"<id>","priority":"high|medium|low","recommendation":"approve|reject|clarify","rationale":"<one or two sentences>"}',

@@ -3,8 +3,20 @@ import { defaultCollaborators, slugKey } from "./org";
 import type { CompanyDoc, CompanyProfile, CompanyTemplate, EmployeeSpec } from "./types";
 
 export const DEFAULT_DAILY_TOKEN_BUDGET = 200_000;
+/** The whole company together, per day (colleague chats and the writer included). */
+export const DEFAULT_COMPANY_DAILY_TOKEN_BUDGET = 600_000;
 
 export const TEMPLATES: CompanyTemplate[] = [
+  {
+    key: "short",
+    name: "Short team",
+    tagline: "Five people: a Chief of Staff and one owner each for engineering, communications, marketing and support.",
+    industry: "",
+    description: "",
+    goals: [],
+    departments: ["leadership", "engineering", "communications", "marketing", "support"],
+    roles: ["chief-of-staff", "cto", "communications-manager", "marketing-manager", "support-lead"],
+  },
   {
     key: "saas",
     name: "SaaS company",
@@ -62,7 +74,7 @@ export function templateByKey(key: string): CompanyTemplate | undefined {
 }
 
 export function emptyProfile(timezone = "UTC"): CompanyProfile {
-  return { name: "", description: "", industry: "", goals: [], context: "", tools: [], dailyTokenBudget: DEFAULT_DAILY_TOKEN_BUDGET, approvals: "founder", timezone };
+  return { name: "", description: "", industry: "", goals: [], context: "", tools: [], dailyTokenBudget: DEFAULT_DAILY_TOKEN_BUDGET, companyDailyTokenBudget: DEFAULT_COMPANY_DAILY_TOKEN_BUDGET, approvals: "founder", timezone };
 }
 
 /** A new employee spec from a role template; the caller places it in the org. */

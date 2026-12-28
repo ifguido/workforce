@@ -91,6 +91,8 @@ export interface CompanyProfile {
   tools: string[];
   /** Default daily token budget per employee (Workforce stops dispatching work past it). */
   dailyTokenBudget: number;
+  /** The whole company per day: Workforce starts no new work past it (colleague chats and the writer count). */
+  companyDailyTokenBudget: number;
   /** "founder": every plan and proposal waits for the founder. "auto": the Chief of Staff's plan starts right away. */
   approvals: ApprovalMode;
   timezone: string;

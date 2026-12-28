@@ -8,6 +8,7 @@ import type { Employee, EmployeeInput } from "../../domain/types";
 import { mergeManagedBlock, renderManagedBlock, slugAgentId, type Colleague } from "./instructions";
 import { roleByKey, type Kpi } from "@workforce/company";
 import { getCompany, departmentName } from "./company";
+import { companyKnowledge } from "./knowledge";
 import { computerAccess } from "./computer";
 import { CAPS } from "./caps";
 import type { BlockedTask } from "./instructions";
@@ -155,6 +156,7 @@ export async function writeInstructions(r: Row, opts: { opsSnapshot?: string } =
     blocked: isCoordinator ? blockedWork() : undefined,
     opsSnapshot,
     computer: await computerAccess().then((c) => (c.enabled ? { nodeName: c.nodeName ?? "the founder's computer", platform: c.platform } : undefined)).catch(() => undefined),
+    knowledge: companyKnowledge(),
   });
 
   const current = await rt.call<{ file?: { missing?: boolean; content?: string; hash?: string } }>("agents.files.get", { agentId: r.runtimeAgentId, name: "AGENTS.md" });

@@ -12,6 +12,8 @@ export const planBlock = z.object({
     title: s(160),
     detail: s(2000),
     dependsOn: z.array(z.number().int().min(0).max(20)).max(6).default([]),
+    /** Its result becomes what the whole team knows (read once, shared). */
+    brief: z.boolean().optional(),
   })).min(1).max(8),
 });
 

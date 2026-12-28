@@ -50,6 +50,8 @@ export const companyProfileSchema = z.object({
   context: safe(4000),
   tools: list(80),
   dailyTokenBudget: z.number().int().min(1_000).max(50_000_000),
+  // Optional with a default so profiles saved before it existed stay valid.
+  companyDailyTokenBudget: z.number().int().min(10_000).max(500_000_000).default(600_000),
   approvals: z.enum(["founder", "auto"]),
   timezone: z.string().min(1).max(64),
 });

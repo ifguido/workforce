@@ -16,6 +16,8 @@ export const WRITER_AGENT = "wf-writer";
 /** Tools the writer must never have (the global policy grants them to employees). */
 export const WRITER_DENY = ["exec", "sessions_send"];
 const MAX_ATTEMPTS = 3;
+/** Rewrites per UTC day; past it, texts wait for tomorrow (each one is a small AI turn). */
+export const WRITER_DAILY_LIMIT = 40;
 const RUN_TIMEOUT_MS = 4 * 60_000;
 const SOURCE_MAX = 12_000;
 /** Shorter colleague messages read fine as they are. */
@@ -242,6 +244,9 @@ export async function writerTick(): Promise<void> {
   if (db().select().from(schema.rewrites).where(eq(schema.rewrites.status, "running")).get()) return;
   const st = state();
   if (st.pausedUntil && Date.now() < st.pausedUntil) return;
+  const day = new Date().toISOString().slice(0, 10);
+  const doneToday = db().select({ updatedAt: schema.rewrites.updatedAt, status: schema.rewrites.status }).from(schema.rewrites).all().filter((r) => r.status === "done" && r.updatedAt.startsWith(day)).length;
+  if (doneToday >= WRITER_DAILY_LIMIT) return;
   // Newest first: what the founder is looking at now matters more than old messages.
   const next = db().select().from(schema.rewrites).where(eq(schema.rewrites.status, "pending")).orderBy(asc(schema.rewrites.createdAt)).all().pop();
   if (!next) return;

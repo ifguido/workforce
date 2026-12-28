@@ -60,6 +60,10 @@ export function CompanyProfileForm({ profile, onChange, compact }: { profile: Co
           <input className={inputCls} type="number" min={10000} max={10000000} step={10000} value={profile.dailyTokenBudget}
             onChange={(e) => set({ dailyTokenBudget: Math.max(10000, Math.min(10_000_000, Number(e.target.value) || 10000)) })} />
         </Row>
+        <Row label="Daily token budget for the whole company" hint="No new work starts past it until tomorrow. Chats between colleagues count.">
+          <input className={inputCls} type="number" min={10000} max={100000000} step={50000} value={profile.companyDailyTokenBudget}
+            onChange={(e) => set({ companyDailyTokenBudget: Math.max(10000, Math.min(100_000_000, Number(e.target.value) || 10000)) })} />
+        </Row>
         <Row label="Time zone" hint="Used for recurring jobs.">
           <input className={inputCls} value={profile.timezone} maxLength={64} onChange={(e) => set({ timezone: oneLine(e.target.value).trim() })} />
         </Row>
