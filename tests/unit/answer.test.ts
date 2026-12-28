@@ -19,9 +19,11 @@ let coordId = "";
 // A stand-in Gateway: chat.history returns the reply we set; chat.inject is recorded.
 const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 let reply = "";
+let history: unknown[] | null = null; // when set, chat.history returns these rows instead of the reply
 (globalThis as unknown as { __workforceRuntime: unknown }).__workforceRuntime = {
   call: async (method: string, params: Record<string, unknown>) => {
     calls.push({ method, params });
+    if (method === "chat.history" && history) return { messages: history, sessionInfo: { activeRunIds: [] } };
     if (method === "chat.history") return { messages: [{ role: "assistant", runId: "run-1", content: [{ type: "text", text: reply }], usage: { input: 900, output: 120 } }], sessionInfo: { activeRunIds: [] } };
     return { ok: true };
   },
@@ -114,5 +116,30 @@ describe("the answer in the chat", () => {
     ] as never);
     expect(out.map((m) => [m.role, m.notice ?? false])).toEqual([["assistant", false], ["other", true], ["assistant", false], ["assistant", false]]);
     expect(out[2].text).toBe(LIST);
+  });
+});
+
+describe("the AI subscription's usage limit", () => {
+  it("puts the task back in the queue without spending an attempt, and it does not need the founder", async () => {
+    const { needsAttention } = await import("@/server/services/nav");
+    const { db, schema } = await import("@/server/db");
+    const g = L.createGoal({ title: "Reportes iniciales", detail: "d" });
+    const plan = L.goalTasks(g.id).find((t) => t.kind === "plan")!;
+    L.setTask(plan.id, { status: "done" });
+    L.updateGoalRow(g.id, { status: "reviewing" });
+    const review = L.createTask({ goalId: g.id, kind: "review", title: "Review: Reportes iniciales", detail: "d", assigneeId: coordId, requesterId: null, status: "running", position: 99 });
+    L.setTask(review.id, { attempts: 1, sessionKey: "agent:t-alfred:wf-review", runId: "run-9", startedAt: new Date(Date.now() - 60_000).toISOString() });
+    history = [
+      { role: "user", content: [{ type: "text", text: "[Workforce task] Review" }] },
+      { role: "custom", customType: "run-failed-before-reply", openclawRunError: { runId: "run-9", summary: "The AI service needs a short break. Error details: Codex error: The usage limit has been reached" } },
+    ];
+    await E.settle(L.getTask(review.id));
+    history = null;
+
+    const t = L.getTask(review.id);
+    expect(t).toMatchObject({ status: "queued", attempts: 0, runId: null, blockedReason: E.LIMIT_WAIT });
+    const all = () => db().select().from(schema.tasks).all();
+    expect(needsAttention([L.getGoal(g.id)] as never, all(), []).length).toBe(0);
+    L.updateGoalRow(g.id, { status: "cancelled" });
   });
 });

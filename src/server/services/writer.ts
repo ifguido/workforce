@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { CompanyProfile } from "@workforce/company";
 import { db, schema } from "../db";
 import { runtime } from "../runtime/openclaw-adapter";
-import { blockText, type RawMessage } from "../runtime/normalize";
+import { PROVIDER_PAUSE, blockText, type RawMessage } from "../runtime/normalize";
 import { AppError, errors } from "../../domain/errors";
 import { redact } from "../security/redact";
 import { getCompany } from "./company";
@@ -202,7 +202,6 @@ export async function ensureWriter(): Promise<boolean> {
 // ---------- the queue, moved by the engine ----------
 
 type History = { messages?: Array<RawMessage & { stopReason?: string; errorMessage?: string; openclawRunError?: { summary?: string } }>; sessionInfo?: { hasActiveRun?: boolean } };
-const TRANSIENT = /usage limit|short break|rate.?limit|overloaded|cooldown|try again/i;
 
 function setRow(hash: string, patch: Partial<typeof schema.rewrites.$inferInsert>) {
   db().update(schema.rewrites).set({ ...patch, updatedAt: nowIso() }).where(eq(schema.rewrites.hash, hash)).run();
@@ -223,7 +222,7 @@ async function settle(row: typeof schema.rewrites.$inferSelect) {
   const plain = reply ? parsePlain(blockText(reply.content)) : null;
   if (plain) {
     setRow(row.hash, { status: "done", outputJson: JSON.stringify(plain), lastError: null });
-  } else if (failure && TRANSIENT.test(failure)) {
+  } else if (failure && PROVIDER_PAUSE.test(failure)) {
     // The provider is resting: wait without spending an attempt.
     state().pausedUntil = Date.now() + 15 * 60_000;
     setRow(row.hash, { status: "pending", sessionKey: null, runId: null, attempts: Math.max(0, row.attempts - 1), lastError: redact(failure).slice(0, 300) });
@@ -251,14 +250,17 @@ export async function writerTick(): Promise<void> {
   const next = db().select().from(schema.rewrites).where(eq(schema.rewrites.status, "pending")).orderBy(asc(schema.rewrites.createdAt)).all().pop();
   if (!next) return;
   if (!(await ensureWriter())) return;
-  const sessionKey = `agent:${WRITER_AGENT}:w-${next.hash.slice(0, 16)}-${next.attempts + 1}`;
+  // A fresh key per send: after a provider pause the attempt is given back, and reusing the
+  // earlier key could make the Gateway treat the new send as a duplicate of the failed one.
+  const nonce = Date.now().toString(36);
+  const sessionKey = `agent:${WRITER_AGENT}:w-${next.hash.slice(0, 16)}-${next.attempts + 1}-${nonce}`;
   try {
     await runtime().call("sessions.create", { key: sessionKey, agentId: WRITER_AGENT, displayName: `Rewrite (${next.kind})` });
   } catch (e) {
     if (!(e instanceof AppError && /exist|already/i.test(e.message))) throw e;
   }
   const res = await runtime().call<{ runId?: string }>("chat.send", {
-    sessionKey, agentId: WRITER_AGENT, message: writerMessage(next.kind as RewriteKind, next.context, next.source), idempotencyKey: `wf-rewrite-${next.hash}-${next.attempts + 1}`,
+    sessionKey, agentId: WRITER_AGENT, message: writerMessage(next.kind as RewriteKind, next.context, next.source), idempotencyKey: `wf-rewrite-${next.hash}-${next.attempts + 1}-${nonce}`,
   }, 30_000);
   setRow(next.hash, { status: "running", attempts: next.attempts + 1, sessionKey, runId: res.runId ?? null });
 }

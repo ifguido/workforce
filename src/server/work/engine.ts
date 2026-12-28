@@ -6,7 +6,7 @@ import { and, eq, inArray, ne } from "drizzle-orm";
 import { INTEGRATIONS, roleByKey, type Kpi } from "@workforce/company";
 import { db, schema } from "../db";
 import { runtime } from "../runtime/openclaw-adapter";
-import { WORKFORCE_UPDATE, blockText, failureText, runIdOf, type RawMessage } from "../runtime/normalize";
+import { PROVIDER_PAUSE, WORKFORCE_UPDATE, blockText, failureText, runIdOf, type RawMessage } from "../runtime/normalize";
 import { AppError, errors } from "../../domain/errors";
 import { redact } from "../security/redact";
 import { getCompany } from "../services/company";
@@ -27,7 +27,7 @@ const INSTRUCTIONS_VERSION = "6";
 const now = () => new Date().toISOString();
 const fence = "```";
 
-interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean; lastUpgradeCheckAt?: number; lastCoordScanAt?: number; blockedDigest?: string; lastBriefAt?: number; lastWriterError?: string }
+interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean; lastUpgradeCheckAt?: number; lastCoordScanAt?: number; blockedDigest?: string; lastBriefAt?: number; lastWriterError?: string; limitPausedUntil?: number }
 const g = globalThis as unknown as { __wfEngine?: EngineState; __wfEngineTimer?: ReturnType<typeof setInterval> };
 export const engineState = (): EngineState => g.__wfEngine ?? { started: false, ticking: false, ticks: 0, lastScanAt: 0, lastSnapshotAt: 0, upgraded: false };
 
@@ -186,6 +186,18 @@ export function budgetFor(r: Row): number {
 
 const taskSessionKey = (r: Row, t: Task) => `agent:${r.runtimeAgentId}:wf-task-${t.id.slice(0, 8)}`;
 
+export const LIMIT_WAIT = "Waiting: the AI subscription reached its usage limit. Workforce runs it again on its own when it resets";
+const LIMIT_PAUSE_MS = 15 * 60_000;
+/** How many times a task was sent back because the provider was resting (keeps resend keys unique). */
+function limitWaits(id: string): number {
+  const r = db().select().from(schema.settings).where(eq(schema.settings.key, `limit.waits.${id}`)).get();
+  return r ? Number(JSON.parse(r.valueJson)) || 0 : 0;
+}
+function setLimitWaits(id: string, n: number) {
+  const valueJson = JSON.stringify(n);
+  db().insert(schema.settings).values({ key: `limit.waits.${id}`, valueJson }).onConflictDoUpdate({ target: schema.settings.key, set: { valueJson } }).run();
+}
+
 function depsOf(t: Task): string[] {
   try { return JSON.parse(t.dependsOnJson) as string[]; } catch { return []; }
 }
@@ -203,6 +215,9 @@ function readyToRun(t: Task): boolean {
 }
 
 async function dispatchQueued() {
+  // The AI provider said "usage limit": nothing starts until the pause is over (no turns are wasted).
+  const pausedUntil = g.__wfEngine?.limitPausedUntil ?? 0;
+  if (Date.now() < pausedUntil) return;
   const running = db().select().from(schema.tasks).where(eq(schema.tasks.status, "running")).all();
   let slots = CAPS.runningGlobal - running.length;
   if (slots <= 0) return;
@@ -256,7 +271,9 @@ async function dispatch(t: Task, r: Row) {
   }
   const message = buildMessage(t, r);
   const attempt = t.attempts + 1;
-  const res = await rt.call<{ runId?: string }>("chat.send", { sessionKey, agentId: r.runtimeAgentId, message, idempotencyKey: `wf-task-${t.id}-${attempt}` }, 30_000);
+  // After a provider pause the attempt is given back: a new key keeps the resend from being a duplicate.
+  const waits = limitWaits(t.id);
+  const res = await rt.call<{ runId?: string }>("chat.send", { sessionKey, agentId: r.runtimeAgentId, message, idempotencyKey: `wf-task-${t.id}-${attempt}${waits ? `-w${waits}` : ""}` }, 30_000);
   if (!res.runId) throw errors.runtimeOffline("Gateway did not accept the task");
   setTask(t.id, { status: "running", attempts: attempt, sessionKey, runId: res.runId, startedAt: now(), blockedReason: null });
   recordEvent("task.started", "task", t.id, r.id, `${r.name} started "${t.title}"`);
@@ -398,6 +415,16 @@ export async function settle(t: Task) {
     if (age < 45_000) return; // the transcript may still be settling
     // A run the provider refused (usage limit, outage) leaves its reason in a custom row.
     const refused = (h.messages ?? []).find((m) => m.role === "custom" && m.customType === "run-failed-before-reply" && (m.openclawRunError as { runId?: string } | undefined)?.runId === t.runId)?.openclawRunError?.summary;
+    if (refused && PROVIDER_PAUSE.test(refused)) {
+      // The AI subscription is resting (usage limit, rate limit): not something the founder has to fix.
+      // Back to the queue without spending an attempt; nothing starts until the pause is over.
+      const waits = limitWaits(t.id) + 1;
+      setLimitWaits(t.id, waits);
+      setTask(t.id, { status: "queued", attempts: Math.max(0, t.attempts - 1), runId: null, blockedReason: LIMIT_WAIT, ...usagePatch });
+      if (g.__wfEngine) g.__wfEngine.limitPausedUntil = Date.now() + LIMIT_PAUSE_MS;
+      if (waits === 1) recordEvent("task.waiting", "task", t.id, r.id, `"${t.title}" waits: the AI subscription reached its usage limit. It runs again on its own`);
+      return;
+    }
     const reason = refused ? failureText(redact(refused), "task")
       : errored?.errorMessage ? `Runtime error: ${redact(errored.errorMessage).slice(0, 300)}` : "The run ended without a reply (stopped or failed)";
     setTask(t.id, { status: t.status === "running" ? "failed" : t.status, blockedReason: reason, finishedAt: now(), ...usagePatch });

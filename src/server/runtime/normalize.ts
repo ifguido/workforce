@@ -32,6 +32,8 @@ export const WORKFORCE_UPDATE = "[Workforce update]";
 
 /** chat.inject labels Workforce uses ("[Workforce]", "[Workforce note]"): shown as one line. */
 const INJECTED = /^\[Workforce(?: note)?\]\s*/;
+/** The AI provider is resting (usage limit, rate limit, short break): nobody needs to act; try again later. */
+export const PROVIDER_PAUSE = /usage limit|short break|rate.?limit|overloaded|cooldown|try again/i;
 
 /** One readable line from a multi-line note: bullets joined, whitespace collapsed. */
 export function oneLine(text: string, max = 220): string {
