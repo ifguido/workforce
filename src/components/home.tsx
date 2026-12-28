@@ -63,7 +63,7 @@ export function Home() {
     el.style.height = `${Math.min(el.scrollHeight, 320)}px`;
   }, [text]);
 
-  const placeholder = target.kind === "goal" ? `What do you need?${coordinator ? ` ${coordinator.name} does small things right away (a list, notes, an answer) and plans bigger work with the team.` : ""}`
+  const placeholder = target.kind === "goal" ? (coordinator ? `Ask ${coordinator.name} anything…` : "What do you need?")
     : target.kind === "chat" ? `Message ${chatWith?.name ?? ""}…`
     : `Tell ${target.department ? departments.find(([k]) => k === target.department)?.[1] ?? "the team" : "everyone"} something…`;
 
@@ -132,7 +132,7 @@ export function Home() {
               <select value={encode(target)} onChange={(e) => setTarget(decode(e.target.value))}
                 className="h-9 appearance-none rounded-full border border-line bg-bg pr-8 pl-3 text-sm font-medium hover:bg-raised focus:outline-none">
                 <optgroup label="Company">
-                  {coordinator && <option value="goal">Goal · {coordinator.name} plans it</option>}
+                  {coordinator && <option value="goal">Request · {coordinator.name}</option>}
                   <option value="announce:">Announcement · everyone</option>
                   {departments.map(([k, n]) => <option key={k} value={`announce:${k}`}>Announcement · {n}</option>)}
                 </optgroup>
@@ -143,7 +143,7 @@ export function Home() {
               <span className="pointer-events-none absolute right-2.5 text-muted"><IconChevron size={14} /></span>
             </label>
             <span className="hidden text-xs text-faint sm:inline">
-              {target.kind === "goal" ? "A plan comes back for your approval" : target.kind === "announce" ? "No reply, no tokens" : "Opens the conversation"}
+              {target.kind === "goal" ? "Small things answered right away, bigger work planned with the team" : target.kind === "announce" ? "No reply, no tokens" : "Opens the conversation"}
             </span>
             <button type="submit" disabled={!text.trim() || busy} aria-label="Send"
               className="ml-auto flex size-9 items-center justify-center rounded-full bg-fg text-bg transition-opacity disabled:opacity-25">
