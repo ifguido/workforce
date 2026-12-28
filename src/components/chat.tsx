@@ -33,6 +33,44 @@ function ToolLine({ t, nameOf }: { t: ToolActivity; nameOf: (agentId: string) =>
   );
 }
 
+/** First sentence or so, for messages the writer has not rewritten. */
+function preview(text: string, max = 180): string {
+  const flat = text.replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim();
+  const cut = flat.slice(0, max);
+  const stop = cut.search(/[.!?](\s|$)/);
+  return stop > 40 ? cut.slice(0, stop + 1) : flat.length > max ? `${cut}…` : flat;
+}
+
+/** A message one teammate sent another: the writer's version first, the original folded. */
+function ColleagueMessage({ m, from, to }: { m: ChatMessage; from: string; to: string }) {
+  const long = m.text.length > 280;
+  return (
+    <article className="rounded-2xl border border-line px-4 py-3">
+      <header className="mb-1.5 flex items-center gap-2 text-xs text-muted">
+        <Avatar name={from} size={18} /><span><span className="font-medium text-fg">{from}</span> → {to}</span>
+        <span className="text-faint">{fmtTime(m.createdAt)}</span>
+      </header>
+      {m.plain ? (
+        <div className="grid gap-1.5">
+          <p className="font-medium">{m.plain.headline}</p>
+          {m.plain.points.length > 0 && <ul className="grid list-disc gap-1 pl-5 text-sm text-muted">{m.plain.points.map((p, i) => <li key={i}>{p}</li>)}</ul>}
+          {m.plain.ask && <p className="rounded-xl bg-warn/10 px-3 py-2 text-sm"><span className="font-medium text-warn">Needs you: </span>{m.plain.ask}</p>}
+        </div>
+      ) : long ? (
+        <p className="text-sm text-muted">{preview(m.text)}{m.rewriting && <span className="ml-2 text-xs text-faint">· the writer is summarizing it</span>}</p>
+      ) : (
+        <Markdown text={m.text} />
+      )}
+      {(m.plain || long) && (
+        <details className="mt-2 text-sm">
+          <summary className="cursor-pointer list-none text-xs text-muted underline underline-offset-4 select-none hover:text-fg">Original message</summary>
+          <div className="mt-2 border-l border-line pl-3"><Markdown text={m.text} /></div>
+        </details>
+      )}
+    </article>
+  );
+}
+
 function Thinking({ name }: { name: string }) {
   return (
     <div className="flex items-center gap-2 text-sm text-muted" role="status">
@@ -113,23 +151,30 @@ export function Chat({ employee, colleagues }: { employee: Employee; colleagues:
           </div>
         )}
         <div className="grid gap-6 pt-4" aria-live="polite">
-          {data?.messages.map((m) => (
+          {data?.messages.map((m, i) => (
             m.role === "user" ? (
               <article key={m.id} className="flex flex-col items-end">
                 <div className="max-w-[85%] rounded-3xl rounded-br-lg bg-raised px-4 py-2.5 whitespace-pre-wrap">{m.text}</div>
                 <span className="mt-1 text-[11px] text-faint">{fmtTime(m.createdAt)}</span>
               </article>
+            ) : m.role === "other" && m.failed ? (
+              <div key={m.id} className="flex flex-col items-center gap-2 text-center text-sm" role="alert">
+                <span className="flex items-center gap-1.5 text-warn"><span aria-hidden className="size-1.5 rounded-full bg-warn" />{employee.name} could not answer</span>
+                <span className="max-w-md text-xs text-muted">{m.text}</span>
+                {(() => {
+                  const prev = data.messages.slice(0, i).reverse().find((x) => x.role === "user");
+                  const answered = data.messages.slice(i + 1).some((x) => x.role === "assistant");
+                  return prev && !answered ? <Button size="sm" variant="ghost" disabled={disabled || active} onClick={() => send(prev.text)}>Send again</Button> : null;
+                })()}
+              </div>
             ) : m.role === "other" && m.notice ? (
               <div key={m.id} className="flex items-center gap-3 text-xs text-muted" role="note">
                 <span className="h-px flex-1 bg-line" />
-                <span className="flex items-center gap-1.5"><span aria-hidden className="size-1.5 rounded-full bg-warn" />Workforce: {m.text}</span>
+                <span className="flex max-w-[80%] items-center gap-1.5"><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warn" />Workforce: {m.text}</span>
                 <span className="h-px flex-1 bg-line" />
               </div>
             ) : m.role === "other" ? (
-              <article key={m.id} className="rounded-2xl border border-line px-4 py-3">
-                <div className="mb-1 text-xs text-muted">Message from {nameOf(m.fromAgent ?? "another agent")}</div>
-                <Markdown text={m.text} />
-              </article>
+              <ColleagueMessage key={m.id} m={m} from={nameOf(m.fromAgent ?? "another agent")} to={employee.name} />
             ) : (
               <article key={m.id} className="group">
                 <header className="mb-1.5 flex items-center gap-2 text-xs text-muted">

@@ -5,6 +5,7 @@ import { getCompany, departmentName } from "./company";
 import { coordinatorRow } from "./employees";
 import { keyOf } from "./org";
 import { proposalSource } from "./ledger";
+import { requestRewrite } from "./writer";
 
 export function navState() {
   const company = getCompany();
@@ -17,7 +18,17 @@ export function navState() {
   const coord = coordinatorRow();
   // Stuck work is resolved by talking to the coordinator; plans and proposals have buttons on Work.
   const chat = coord ? `/employees/${coord.id}` : undefined;
-  const items = attention.map((a) => ({ ...a, open: chat && (a.kind === "input" || a.kind === "review") ? chat : a.href }));
+  const name = (id: string | null) => rows.find((r) => r.id === id)?.name ?? "someone";
+  const items = attention.map((a) => {
+    const open = chat && (a.kind === "input" || a.kind === "review") ? chat : a.href;
+    if (a.kind !== "input" && a.kind !== "review") return { ...a, open };
+    // The writer says what the founder has to do, instead of the raw reason a task stopped.
+    const stuck = tasks.filter((t) => t.goalId === a.id && t.kind !== "plan" && ["blocked", "needs_review", "failed"].includes(t.status));
+    if (!stuck.length) return { ...a, open };
+    const source = stuck.map((t) => `- "${t.title}" (${name(t.assigneeId)}) is ${t.status}${t.blockedReason ? `: ${t.blockedReason.slice(0, 1500)}` : ""}`).join("\n");
+    const plain = requestRewrite("waiting", source, `goal "${a.title}"`);
+    return plain && plain !== "pending" ? { ...a, open, why: plain.ask ?? plain.headline } : { ...a, open };
+  });
   return {
     company: { name: company.profile.name, exists: company.exists, goals: company.profile.goals },
     coordinatorId: coord?.id ?? null,

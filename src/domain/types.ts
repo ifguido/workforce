@@ -89,6 +89,9 @@ export interface ChatMessage {
   tools?: ToolActivity[];
   fromAgent?: string; // inter-session provenance when the runtime reports it
   notice?: boolean; // written by Workforce, not by the founder (shown as a small notice)
+  failed?: boolean; // the runtime could not produce a reply (a notice that says why)
+  plain?: { headline: string; points: string[]; ask: string | null }; // the writer's version for the founder
+  rewriting?: boolean; // the writer is on it
 }
 
 export interface Delegation {

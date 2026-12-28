@@ -9,6 +9,8 @@ export type RawMessage = {
   timestamp?: number;
   runId?: string;
   customType?: string;
+  model?: string;
+  openclawRunError?: { summary?: string };
   toolName?: string;
   isError?: boolean;
   provenance?: { kind?: string; sourceSessionKey?: string; sourceTool?: string };
@@ -27,6 +29,24 @@ export function runIdOf(m: RawMessage): string | undefined {
 
 /** Prefix of messages Workforce sends into the coordinator's chat (kept in sync with the engine). */
 export const WORKFORCE_UPDATE = "[Workforce update]";
+
+/** chat.inject labels Workforce uses ("[Workforce]", "[Workforce note]"): shown as one line. */
+const INJECTED = /^\[Workforce(?: note)?\]\s*/;
+
+/** One readable line from a multi-line note: bullets joined, whitespace collapsed. */
+export function oneLine(text: string, max = 220): string {
+  const s = text.split("\n").map((l) => l.trim().replace(/^[-*•]\s+/, "")).filter(Boolean).join(" · ").replace(/:\s·\s/g, ": ").replace(/\s+/g, " ").trim();
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+/** What the founder should read when a run failed before replying. */
+export function failureText(summary: string, what: "message" | "task" = "message"): string {
+  const stopped = what === "task" ? "this task stopped" : "this message was not answered";
+  const again = what === "task" ? "Tell the Chief of Staff to continue" : "Send it again";
+  if (/usage limit/i.test(summary)) return `The AI subscription reached its usage limit, so ${stopped}. ${again} when the limit resets.`;
+  if (/short break|rate.?limit|overloaded/i.test(summary)) return `The AI service is busy, so ${stopped}. ${again} in a few minutes.`;
+  return `${stopped[0].toUpperCase()}${stopped.slice(1)}: ${oneLine(summary.replace(/[⚠️]+/gu, "").replace(/^\W+/, ""), 200)}`;
+}
 
 const iso = (ms?: number) => (typeof ms === "number" && ms > 0 ? new Date(ms).toISOString() : undefined);
 
@@ -70,6 +90,17 @@ export function mapHistory(messages: RawMessage[]): ChatMessage[] {
       // Workforce asked the coordinator to brief the founder: show the headline, not the prompt.
       const head = blockText(m.content).split("\n")[0].slice(WORKFORCE_UPDATE.length).trim();
       out.push({ id, role: "other", notice: true, text: head, createdAt: iso(m.timestamp), runId: runIdOf(m) });
+      lastAssistant = null;
+      return;
+    }
+    if (m.role === "custom" && m.customType === "run-failed-before-reply") {
+      const summary = m.openclawRunError?.summary ?? blockText(m.content);
+      out.push({ id, role: "other", notice: true, failed: true, text: failureText(summary || "the run failed"), createdAt: iso(m.timestamp), runId: runIdOf(m) });
+      lastAssistant = null;
+      return;
+    }
+    if (m.role === "assistant" && m.model === "gateway-injected" && INJECTED.test(blockText(m.content))) {
+      out.push({ id, role: "other", notice: true, text: oneLine(blockText(m.content).replace(INJECTED, "")), createdAt: iso(m.timestamp) });
       lastAssistant = null;
       return;
     }

@@ -176,3 +176,23 @@ export const events = sqliteTable("events", {
   employeeId: text("employee_id"),
   message: text("message").notNull(),
 });
+
+/**
+ * The writer's plain-language versions of text the team wrote for each other (colleague
+ * messages, what a stuck goal needs). Keyed by a hash of the source, so each text is
+ * rewritten once; the source stays in OpenClaw and is shown on demand.
+ */
+export const rewrites = sqliteTable("rewrites", {
+  hash: text("hash").primaryKey(),
+  kind: text("kind").notNull(),
+  source: text("source").notNull(),
+  context: text("context").notNull(),
+  status: text("status", { enum: ["pending", "running", "done", "failed"] }).notNull(),
+  outputJson: text("output_json"),
+  attempts: integer("attempts").notNull().default(0),
+  sessionKey: text("session_key"),
+  runId: text("run_id"),
+  lastError: text("last_error"),
+  createdAt: text("created_at").notNull(),
+  updatedAt: text("updated_at").notNull(),
+});

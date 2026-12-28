@@ -23,6 +23,7 @@ const METHODS = {
   "models.list": ["ops", "validateModelsListParams"],
   "models.authStatus": ["ops", "validateModelsAuthStatusParams"],
   "sessions.create": ["ops", "validateSessionsCreateParams"],
+  "sessions.delete": ["admin", "validateSessionsDeleteParams"],
   "sessions.list": ["ops", "validateSessionsListParams"],
   "sessions.usage": ["ops", "validateSessionsUsageParams"],
   "tools.effective": ["ops", "validateToolsEffectiveParams"],

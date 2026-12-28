@@ -2,7 +2,8 @@ import { runtime } from "../runtime/openclaw-adapter";
 import { AppError, errors } from "../../domain/errors";
 import type { ChatMessage } from "../../domain/types";
 import { mapHistory, type RawMessage } from "../runtime/normalize";
-import { getEmployeeRow } from "./employees";
+import { employeeByAgentId, getEmployeeRow } from "./employees";
+import { requestRewrite } from "./writer";
 import { findReceipt, saveReceipt } from "./operations";
 
 type History = { messages?: RawMessage[]; sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] } };
@@ -17,10 +18,29 @@ export async function getConversation(employeeId: string): Promise<{ messages: C
   const { agentId, sessionKey } = sessionOf(employeeId);
   const h = await runtime().call<History>("chat.history", { sessionKey, agentId, limit: 200, maxChars: 100_000 });
   return {
-    messages: mapHistory(h.messages ?? []),
+    messages: withPlainVersions(mapHistory(h.messages ?? []), getEmployeeRow(employeeId)),
     active: Boolean(h.sessionInfo?.hasActiveRun),
     activeRunIds: h.sessionInfo?.activeRunIds ?? [],
   };
+}
+
+/** How many of the latest colleague messages the writer rewrites (older ones only if already done). */
+const REWRITE_RECENT = 6;
+
+/** Messages teammates sent each other read as the writer's few plain lines; the original stays available. */
+function withPlainVersions(messages: ChatMessage[], me: ReturnType<typeof getEmployeeRow>): ChatMessage[] {
+  const who = (agentId?: string) => {
+    const r = agentId ? employeeByAgentId(agentId) : undefined;
+    return r ? `${r.name} (${r.title})` : "a colleague";
+  };
+  const colleague = messages.filter((m) => m.role === "other" && !m.notice);
+  const recent = new Set(colleague.slice(-REWRITE_RECENT).map((m) => m.id));
+  return messages.map((m) => {
+    if (m.role !== "other" || m.notice) return m;
+    const plain = requestRewrite("colleague", m.text, `from ${who(m.fromAgent)} to ${me.name} (${me.title})`, { queue: recent.has(m.id) });
+    if (plain === "pending") return { ...m, rewriting: true };
+    return plain ? { ...m, plain } : m;
+  });
 }
 
 /** Accepted ≠ processed: returns the runtime runId; the client polls the conversation. */

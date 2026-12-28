@@ -6,7 +6,7 @@ import { and, eq, inArray, ne } from "drizzle-orm";
 import { INTEGRATIONS, roleByKey, type Kpi } from "@workforce/company";
 import { db, schema } from "../db";
 import { runtime } from "../runtime/openclaw-adapter";
-import { WORKFORCE_UPDATE, blockText, runIdOf, type RawMessage } from "../runtime/normalize";
+import { WORKFORCE_UPDATE, blockText, failureText, runIdOf, type RawMessage } from "../runtime/normalize";
 import { AppError, errors } from "../../domain/errors";
 import { redact } from "../security/redact";
 import { getCompany } from "../services/company";
@@ -17,6 +17,7 @@ import {
   setProposal, setTask, updateGoalRow, getTask, retryTask, type Task, type ProposalBody,
 } from "../services/ledger";
 import { extractBlocks, type PlanBlock, type ProposalBlock, type ResumeBlock } from "./protocol";
+import { pruneRewrites, writerTick } from "../services/writer";
 
 type Row = typeof schema.employees.$inferSelect;
 type History = { messages?: Array<RawMessage & { usage?: { input?: number; output?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string }>; sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] } };
@@ -25,7 +26,7 @@ const INSTRUCTIONS_VERSION = "4";
 const now = () => new Date().toISOString();
 const fence = "```";
 
-interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean; lastUpgradeCheckAt?: number; lastCoordScanAt?: number; blockedDigest?: string; lastBriefAt?: number }
+interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean; lastUpgradeCheckAt?: number; lastCoordScanAt?: number; blockedDigest?: string; lastBriefAt?: number; lastWriterError?: string }
 const g = globalThis as unknown as { __wfEngine?: EngineState; __wfEngineTimer?: ReturnType<typeof setInterval> };
 export const engineState = (): EngineState => g.__wfEngine ?? { started: false, ticking: false, ticks: 0, lastScanAt: 0, lastSnapshotAt: 0, upgraded: false };
 
@@ -79,7 +80,10 @@ export async function tick(): Promise<void> {
     if (Date.now() - st.lastSnapshotAt > 60 * 60_000) {
       st.lastSnapshotAt = Date.now();
       await refreshOpsSnapshots();
+      pruneRewrites();
     }
+    // The writer turns what the team wrote for each other into plain lines for the founder.
+    await writerTick().catch((e) => { st.lastWriterError = e instanceof AppError ? `${e.code}: ${e.message}` : redact(String(e)).slice(0, 300); });
     st.lastError = undefined;
   } catch (e) {
     st.lastError = e instanceof AppError ? `${e.code}: ${e.message}` : redact(String(e)).slice(0, 300);
@@ -334,7 +338,10 @@ async function settle(t: Task) {
   const errored = msgs.find((m) => m.stopReason === "error" || m.errorMessage);
   if (!final) {
     if (age < 45_000) return; // the transcript may still be settling
-    const reason = errored?.errorMessage ? `Runtime error: ${redact(errored.errorMessage).slice(0, 300)}` : "The run ended without a reply (stopped or failed)";
+    // A run the provider refused (usage limit, outage) leaves its reason in a custom row.
+    const refused = (h.messages ?? []).find((m) => m.role === "custom" && m.customType === "run-failed-before-reply" && (m.openclawRunError as { runId?: string } | undefined)?.runId === t.runId)?.openclawRunError?.summary;
+    const reason = refused ? failureText(redact(refused), "task")
+      : errored?.errorMessage ? `Runtime error: ${redact(errored.errorMessage).slice(0, 300)}` : "The run ended without a reply (stopped or failed)";
     setTask(t.id, { status: t.status === "running" ? "failed" : t.status, blockedReason: reason, finishedAt: now(), ...usagePatch });
     recordEvent("task.failed", "task", t.id, r.id, `"${t.title}": ${reason}`);
     return;
