@@ -44,3 +44,26 @@ describe("cron mapping", () => {
     expect(agentFromSessionKey("agent:emma:cron:abc:run:1")).toBe("emma");
   });
 });
+
+describe("shell commands on the founder's computer", () => {
+  // Shape captured from OpenClaw 2026.12.21 chat.history (exec pinned to a node host).
+  const rows = mapHistory([
+    { role: "user", content: [{ type: "text", text: "What is on the Desktop?" }], __openclaw: { id: "u", seq: 1 } },
+    { role: "assistant", content: [{ type: "toolCall", name: "exec", arguments: { command: "ls ~/Desktop | head -3", title: "List Desktop entries" } }], __openclaw: { id: "a", seq: 2 } },
+    { role: "toolResult", toolName: "exec", isError: false, content: [{ type: "text", text: "Node: abc123\nDocs\nPhotos\nProjects\n" }], __openclaw: { id: "r", seq: 3 } },
+    { role: "assistant", content: [{ type: "text", text: "Docs, Photos and Projects." }], __openclaw: { id: "b", seq: 4 } },
+  ] as RawMessage[]);
+  it("keeps the command and its raw output on the turn", () => {
+    const a = rows.find((r) => r.role === "assistant")!;
+    expect(a.tools).toEqual([{ name: "exec", arguments: { command: "ls ~/Desktop | head -3", title: "List Desktop entries" }, resultStatus: "returned", resultText: "Node: abc123\nDocs\nPhotos\nProjects" }]);
+    expect(a.text).toBe("Docs, Photos and Projects.");
+  });
+  it("marks a failed command as an error", () => {
+    const r = mapHistory([
+      { role: "assistant", content: [{ type: "toolCall", name: "exec", arguments: { command: "false" } }], __openclaw: { id: "a", seq: 1 } },
+      { role: "toolResult", toolName: "exec", isError: true, content: [{ type: "text", text: "exit 1" }], __openclaw: { id: "r", seq: 2 } },
+    ] as RawMessage[]);
+    expect(r[0].tools?.[0]).toMatchObject({ resultStatus: "error", resultText: "exit 1" });
+  });
+});
+

@@ -40,6 +40,8 @@ const METHODS = {
   "cron.runs": ["ops", "validateCronRunsParams"],
   "config.get": ["admin", "validateConfigGetParams"],
   "config.patch": ["admin", "validateConfigPatchParams"],
+  // Read-only: is the computer-access node host connected (scripts/enable-computer-access.sh).
+  "node.list": ["ops", "validateNodeListParams"],
 } as const;
 export type RuntimeMethod = keyof typeof METHODS;
 

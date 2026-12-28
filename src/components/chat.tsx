@@ -13,7 +13,8 @@ const SUGGESTIONS = ["What are you working on?", "What do you need from me to do
 
 function ToolLine({ t, nameOf }: { t: ToolActivity; nameOf: (agentId: string) => string }) {
   const target = typeof t.arguments?.agentId === "string" ? t.arguments.agentId : undefined;
-  const label = t.name === "sessions_send" && target ? `Asked ${nameOf(target)}` : `Used ${t.name}`;
+  const command = t.name === "exec" && typeof t.arguments?.command === "string" ? t.arguments.command : undefined;
+  const label = t.name === "sessions_send" && target ? `Asked ${nameOf(target)}` : command ? (typeof t.arguments?.title === "string" && t.arguments.title.trim() ? t.arguments.title.trim() : "Ran a command") : `Used ${t.name}`;
   return (
     <details className="group rounded-xl border border-line bg-surface px-3 py-2 text-sm">
       <summary className="flex cursor-pointer list-none items-center gap-2 select-none">
@@ -23,7 +24,8 @@ function ToolLine({ t, nameOf }: { t: ToolActivity; nameOf: (agentId: string) =>
       </summary>
       <div className="mt-2 grid gap-2 text-xs">
         {typeof t.arguments?.message === "string" && <div><div className="text-faint">Request</div><div className="whitespace-pre-wrap">{t.arguments.message}</div></div>}
-        {t.resultText && <div><div className="text-faint">{t.resultStatus === "ok" ? "Reply" : "Runtime result"}</div><div className="whitespace-pre-wrap">{t.resultText}</div></div>}
+        {command && <div><div className="text-faint">Command{typeof t.arguments?.workdir === "string" ? ` · in ${t.arguments.workdir}` : ""}</div><pre className="overflow-x-auto whitespace-pre-wrap font-mono [overflow-wrap:anywhere]">{command}</pre></div>}
+        {t.resultText && <div><div className="text-faint">{command ? "Output" : t.resultStatus === "ok" ? "Reply" : "Runtime result"}</div><div className={command ? "max-h-72 overflow-auto whitespace-pre-wrap font-mono [overflow-wrap:anywhere]" : "whitespace-pre-wrap"}>{t.resultText}</div></div>}
       </div>
     </details>
   );

@@ -86,6 +86,14 @@ if [[ "${fresh_install:-0}" == 1 ]]; then
     -v "$(pwd)/ops/openclaw/delegation.initial.json5:/tmp/delegation.json5:ro" \
     openclaw-gateway dist/index.js config patch --file /tmp/delegation.json5 >/dev/null
 fi
+# Computer access is opt-in (scripts/enable-computer-access.sh). policy.json5 just reset
+# the tool arrays, so re-apply it when it was enabled.
+if grep -qE '^WORKFORCE_COMPUTER_ACCESS=1$' .env 2>/dev/null; then
+  log "re-applying computer access (ops/openclaw/computer-access.json5)"
+  docker compose run -T --rm --no-deps --entrypoint node \
+    -v "$(pwd)/ops/openclaw/computer-access.json5:/tmp/computer-access.json5:ro" \
+    openclaw-gateway dist/index.js config patch --file /tmp/computer-access.json5 >/dev/null
+fi
 run_oneoff openclaw-gateway dist/index.js config validate >/dev/null || die "OpenClaw config failed validation"
 
 # 5. Start the Gateway and wait for health

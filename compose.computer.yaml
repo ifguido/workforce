@@ -1,0 +1,8 @@
+# Computer access (scripts/enable-computer-access.sh): publishes the Gateway on host
+# loopback ONLY, so the OpenClaw node host running natively on this computer can
+# connect. Nothing outside this computer can reach it; connections still need the
+# Gateway token or a paired device credential.
+services:
+  openclaw-gateway:
+    ports:
+      - "127.0.0.1:${WORKFORCE_GATEWAY_HOST_PORT:-28789}:18789"

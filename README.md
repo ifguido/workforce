@@ -29,6 +29,9 @@ founder's inbox. It never makes up a result.
   change their own permissions, budgets or reporting lines.
 - **Secure by default.** Loopback only, local password, CSRF and Host checks. No shell, file, web or messaging
   tools, and no docker.sock. The Gateway token never reaches the browser.
+- **Optional computer access.** `./scripts/enable-computer-access.sh` lets employees run commands on your
+  computer (read a repo, search code, run git) through an OpenClaw node host, without prompts. The Gateway
+  itself still cannot run commands. See [docs/installation.md](docs/installation.md#6-optional-computer-access).
 
 ## Install
 

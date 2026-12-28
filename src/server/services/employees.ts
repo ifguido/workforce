@@ -8,6 +8,7 @@ import type { Employee, EmployeeInput } from "../../domain/types";
 import { mergeManagedBlock, renderManagedBlock, slugAgentId, type Colleague } from "./instructions";
 import { roleByKey, type Kpi } from "@workforce/company";
 import { getCompany, departmentName } from "./company";
+import { computerAccess } from "./computer";
 import { logOperation, finishOperation } from "./operations";
 import { redact } from "../security/redact";
 
@@ -130,6 +131,7 @@ export async function writeInstructions(r: Row, opts: { opsSnapshot?: string } =
     coordinator: isCoordinator,
     roster: isCoordinator ? active.filter((e) => e.id !== r.id).map(asColleague) : undefined,
     opsSnapshot,
+    computer: await computerAccess().then((c) => (c.enabled ? { nodeName: c.nodeName ?? "the founder's computer", platform: c.platform } : undefined)).catch(() => undefined),
   });
 
   const current = await rt.call<{ file?: { missing?: boolean; content?: string; hash?: string } }>("agents.files.get", { agentId: r.runtimeAgentId, name: "AGENTS.md" });
@@ -237,7 +239,11 @@ export async function effectiveTools(id: string) {
   const r = getEmployeeRow(id);
   const ids = await verifyTools(r);
   const tools = [...new Set(ids)].filter((t) => !["core", "presence"].includes(t));
-  return { tools, dangerous: tools.filter((t) => DANGEROUS.test(t)) };
+  // `exec` is expected only when computer access pins it to the paired node host
+  // (never the Gateway); anything else on the list is still a hard failure.
+  const access = tools.includes("exec") ? await computerAccess({ fresh: true }).catch(() => undefined) : undefined;
+  const ok = (t: string) => t === "exec" && Boolean(access?.enabled);
+  return { tools, dangerous: tools.filter((t) => DANGEROUS.test(t) && !ok(t)) };
 }
 
 async function ensureMainSession(r: Row): Promise<string> {

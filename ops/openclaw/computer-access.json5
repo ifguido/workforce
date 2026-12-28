@@ -1,0 +1,46 @@
+// Computer access (opt-in, applied by scripts/enable-computer-access.sh).
+// Employees get ONE extra tool, `exec`, and it is pinned to the paired node host
+// "This Mac" (an OpenClaw node running natively on the founder's computer under its
+// own profile, advertising only system.run / system.run.prepare / system.which /
+// system.execApprovals.get). Commands therefore run as the founder's user, without
+// prompts (node approvals stay at OpenClaw's default full/off).
+//
+// What stays closed:
+//  - exec on the Gateway host itself: with tools.exec.host = "node" the exec tool
+//    only offers host "auto" (= the node) or "node" (verified on 2026.12.21). The
+//    Gateway's own exec approvals are NOT set to deny: OpenClaw applies them to
+//    node runs too, which would block the node as well.
+//  - process / code_execution / secrets and every file tool (ls/read/write/edit/
+//    apply_patch): those act on the Gateway host, not on the node.
+//  - everything else denied by policy.json5.
+// Arrays are replaced on patch, so this file restates the full deny list from
+// policy.json5 minus group:runtime (exec, process, code_execution, secrets).
+{
+  tools: {
+    alsoAllow: ["sessions_send", "exec"],
+    deny: [
+      "process",
+      "code_execution",
+      "secrets",
+      "group:fs",
+      "group:ui",
+      "group:nodes",
+      "group:automation",
+      "group:messaging",
+      "group:github",
+      "group:media",
+      "group:plugins",
+      "group:web",
+      "gateway",
+      "plugins",
+      "openclaw",
+      "browser",
+      "sessions_spawn",
+      "subagents",
+      "sessions_create",
+      "conversations_send",
+      "conversations_turn",
+    ],
+    exec: { host: "node", node: "This Mac" },
+  },
+}

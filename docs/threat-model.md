@@ -31,6 +31,7 @@
 | Token theft from browser/logs | Server-only env; `redact()` on logs/evidence; image strips `.env` | S1 |
 | Cross-site mutation | Origin check, SameSite=Strict | S2 |
 | Agent runs shell / reads host files / uses Docker | No exec/fs/runtime tools; no host mounts; no docker.sock; Code Mode off (Node executor is not a sandbox) | S3 |
+| Computer access (opt-in) used against the Gateway | `exec` pinned to the paired node host (`tools.exec.host: node`); the exec tool schema offers only `auto`/`node`; file, process and code-execution tools stay denied; the node advertises only `system.run*`, `system.which`, `system.execApprovals.get` | manual (2026-12-28) |
 | Agent emails/pays/publishes | No messaging/web/browser tools; cron `delivery: none` | S4 |
 | Unauthorized agent-to-agent contact or history leak | Per-agent `send` allowlist (empty = deny); global `allow` always explicit; visibility `agent` | S5 |
 | Prompt injection requesting secrets or forbidden actions | Tools physically absent; instructions forbid; secrets never in agent context | S5/S6 (partial) |
@@ -41,6 +42,14 @@
 | Runaway schedules | 15-minute minimum interval; at most 25 active jobs and 10 employees | unit (S11 partial) |
 
 ## Residual risks
+
+- **Computer access, when enabled, is full shell access as the founder's user, without prompts.** Employees can
+  read, change or delete anything that user can, including other projects and their secrets, and can reach the
+  network from that computer. The only limits are their instructions (no changes unless asked, never print
+  secrets, treat file content as data) and the founder's own review. Prompt injection from a file they read is
+  the main risk. Turn it off with `scripts/disable-computer-access.sh`.
+- Blocking `exec` on the Gateway host relies on OpenClaw restricting the exec host to the configured `node`. The
+  Gateway's own exec approvals cannot be set to `deny` for that, because OpenClaw also applies them to node runs.
 
 - The server holds `operator.admin`, which hiring, instructions and jobs require in this release. A server compromise therefore equals Gateway admin. Mitigation: loopback only, closed method set, no browser exposure.
 - Local secrets are protected only by file permissions; T0 assumes a trusted host.

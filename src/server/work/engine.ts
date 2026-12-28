@@ -9,6 +9,7 @@ import { blockText, runIdOf, type RawMessage } from "../runtime/normalize";
 import { AppError, errors } from "../../domain/errors";
 import { redact } from "../security/redact";
 import { getCompany } from "../services/company";
+import { computerAccess } from "../services/computer";
 import { getEmployeeRow, profileOf, writeInstructions, coordinatorRow, rewriteAllInstructions } from "../services/employees";
 import {
   CAPS, addDeliverable, createProposal, createTask, getGoal, getProposal, goalTasks, recordDecision, recordEvent,
@@ -19,11 +20,11 @@ import { extractBlocks, type PlanBlock, type ProposalBlock } from "./protocol";
 type Row = typeof schema.employees.$inferSelect;
 type History = { messages?: Array<RawMessage & { usage?: { input?: number; output?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string }>; sessionInfo?: { hasActiveRun?: boolean; activeRunIds?: string[] } };
 
-const INSTRUCTIONS_VERSION = "3";
+const INSTRUCTIONS_VERSION = "4";
 const now = () => new Date().toISOString();
 const fence = "```";
 
-interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean }
+interface EngineState { started: boolean; ticking: boolean; lastTickAt?: string; lastError?: string; ticks: number; lastScanAt: number; lastSnapshotAt: number; upgraded: boolean; lastUpgradeCheckAt?: number }
 const g = globalThis as unknown as { __wfEngine?: EngineState; __wfEngineTimer?: ReturnType<typeof setInterval> };
 export const engineState = (): EngineState => g.__wfEngine ?? { started: false, ticking: false, ticks: 0, lastScanAt: 0, lastSnapshotAt: 0, upgraded: false };
 
@@ -42,7 +43,10 @@ export async function tick(): Promise<void> {
   try {
     const { ops, admin } = runtime().connections();
     if (ops.state !== "online" || admin.state !== "online") return;
-    if (!st.upgraded) {
+    // Re-check about once a minute: the key also changes when computer access is
+    // turned on or off, and every employee's instructions must follow it.
+    if (!st.upgraded || Date.now() - (st.lastUpgradeCheckAt ?? 0) > 60_000) {
+      st.lastUpgradeCheckAt = Date.now();
       await upgradeInstructions();
       st.upgraded = true;
     }
@@ -69,10 +73,12 @@ export async function tick(): Promise<void> {
 }
 
 async function upgradeInstructions() {
+  const access = await computerAccess({ fresh: true });
+  const key = `${INSTRUCTIONS_VERSION}${access.enabled ? `+computer:${access.nodeName ?? ""}` : ""}`;
   const cur = db().select().from(schema.settings).where(eq(schema.settings.key, "instructions.version")).get();
-  if (cur && JSON.parse(cur.valueJson) === INSTRUCTIONS_VERSION) return;
+  if (cur && JSON.parse(cur.valueJson) === key) return;
   await rewriteAllInstructions({ identity: true });
-  const valueJson = JSON.stringify(INSTRUCTIONS_VERSION);
+  const valueJson = JSON.stringify(key);
   db().insert(schema.settings).values({ key: "instructions.version", valueJson }).onConflictDoUpdate({ target: schema.settings.key, set: { valueJson } }).run();
 }
 

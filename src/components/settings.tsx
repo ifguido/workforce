@@ -4,6 +4,7 @@ import { apiFetch, ApiError, usePoll } from "./client-api";
 import { Badge, Button, ErrorNote, Mono, PageHeader, Section, statusTone } from "./ui";
 import type { RuntimeHealth } from "@/domain/types";
 import { ProviderSetup } from "./provider-setup";
+import { ComputerAccessPanel, useComputerAccess } from "./computer-access";
 
 type App = { version: string; clientPackageVersion: string; limits: { maxEmployees: number; maxActiveJobs: number; minJobIntervalMs: number } };
 
@@ -12,6 +13,7 @@ export function Settings() {
   const [busy, setBusy] = useState(false);
   const [retryErr, setRetryErr] = useState<ApiError | null>(null);
   const rt = data?.runtime;
+  const { data: computer } = useComputerAccess();
   return (
     <>
       <PageHeader title="Settings" />
@@ -34,6 +36,7 @@ export function Settings() {
           )}
         </Section>
         <div id="provider"><Section title="AI provider"><ProviderSetup /></Section></div>
+        <div id="computer"><Section title="Computer access"><ComputerAccessPanel /></Section></div>
         <Section title="Workforce">
           {data?.app && (
             <dl className="grid grid-cols-[180px_1fr] gap-y-1.5 text-sm">
@@ -41,7 +44,7 @@ export function Settings() {
               <dt className="text-muted">Gateway client</dt><dd><Mono>@openclaw/gateway-client {data.app.clientPackageVersion}</Mono></dd>
               <dt className="text-muted">Timezone (browser)</dt><dd><Mono>{Intl.DateTimeFormat().resolvedOptions().timeZone}</Mono></dd>
               <dt className="text-muted">Limits</dt><dd>{data.app.limits.maxEmployees} employees · {data.app.limits.maxActiveJobs} active jobs · min interval {data.app.limits.minJobIntervalMs / 60000} min</dd>
-              <dt className="text-muted">Tools policy</dt><dd>Restricted: colleagues only. No shell, files, web, messaging, browser or sub-agents.</dd>
+              <dt className="text-muted">Tools policy</dt><dd>{computer?.enabled ? `Colleagues, plus shell commands on ${computer.nodeName ?? "this computer"}. No web, messaging, browser or sub-agents.` : "Restricted: colleagues only. No shell, files, web, messaging, browser or sub-agents."}</dd>
             </dl>
           )}
         </Section>

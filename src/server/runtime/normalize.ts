@@ -95,11 +95,16 @@ export function mapHistory(messages: RawMessage[]): ChatMessage[] {
       return;
     }
     if (m.role === "toolResult" && lastAssistant && !META_TOOLS.has(m.toolName ?? "")) {
-      const parsed = parseStatus(blockText(m.content));
+      const raw = blockText(m.content);
+      const parsed = parseStatus(raw);
       const pending = [...lastAssistant.tools!].reverse().find((t) => !t.resultStatus);
       if (pending && parsed.status) {
         pending.resultStatus = parsed.status;
         pending.resultText = parsed.reply ?? parsed.error;
+      } else if (pending && pending.name === "exec" && raw) {
+        // Shell output is plain text, not a status object: show it as the runtime returned it.
+        pending.resultStatus = m.isError ? "error" : "returned";
+        pending.resultText = raw.length > 4000 ? `${raw.slice(0, 4000)}\n… (${raw.length - 4000} more characters)` : raw;
       }
     }
   });

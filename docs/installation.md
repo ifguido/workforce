@@ -63,6 +63,32 @@ Open http://127.0.0.1:3000. On first start:
 2. Read it with `docker compose exec workforce cat /data/setup-token`.
 3. Choose a password of 12 or more characters. The token file is deleted.
 
+## 6. Optional: computer access
+
+`./scripts/enable-computer-access.sh` lets employees run shell commands on this computer, as your user and
+without prompts, with their `exec` tool. Use it when you want them to read a repo, search code or run git, as if
+they had your terminal. Needs Node.js 24.
+
+What the script does (idempotent):
+
+1. Installs the pinned OpenClaw (`openclaw@2026.12.21`) into its own profile, `~/.openclaw-workforce`. It never
+   touches `~/.openclaw`. Auto-update is turned off.
+2. Pairs it with the Gateway as a node host named "This Mac", advertising only `system.run`,
+   `system.run.prepare`, `system.which` and `system.execApprovals.get`. It approves exactly the request that
+   node printed, and refuses a broader command surface.
+3. Installs it as a login service (LaunchAgent `ai.openclaw.node.workforce` on macOS). The service reconnects
+   with its own device credential; the Gateway token is not stored.
+4. Publishes the Gateway on `127.0.0.1:28789` if it is not already (`compose.computer.yaml`).
+5. Applies `ops/openclaw/computer-access.json5`: employees get `exec`, pinned to that node. Process, code
+   execution, file tools and everything else stay denied, and `exec` cannot target the Gateway host.
+6. Sets `WORKFORCE_COMPUTER_ACCESS=1` in `.env`, so `bootstrap.sh` re-applies it.
+
+Workforce notices within a minute and rewrites every employee's instructions. Settings → Computer access shows
+whether the computer is connected, and each command and its output appear in the conversation where it ran.
+
+Turn it off with `./scripts/disable-computer-access.sh`: it restores the default policy, revokes the node
+pairing and removes the service.
+
 ## Operations
 
 - **Diagnostics:** `./scripts/doctor.sh`. It is read-only and never prints secrets.

@@ -144,3 +144,12 @@ export type ActivityItem =
   | { kind: "run"; at?: string; run: Run }
   | { kind: "delegation"; at?: string; delegation: Delegation }
   | { kind: "operation"; at: string; op: { kind: string; state: string; entityId: string | null; safeError: string | null } };
+
+/** Computer access (scripts/enable-computer-access.sh), read from the Gateway config and node.list. */
+export interface ComputerAccess {
+  enabled: boolean;
+  nodeName?: string;
+  connected: boolean;
+  platform?: string;
+  detail?: string;
+}
